@@ -979,6 +979,12 @@ export interface PlannotatorConfig {
    */
   inboxDeciders?: Record<string, string>;
   /**
+   * Paired agents on other computers connect by MCP, over the tailnet, each
+   * with its own token (packages/server/inbox-agent-mcp.ts). Default: off.
+   * PLANNOTATOR_INBOX_AGENT_MCP overrides it either way. Config only.
+   */
+  inboxAgentMcp?: boolean;
+  /**
    * The address the person opens the Plannotator Inbox at when it is not this
    * computer's localhost (a reverse proxy, a tunnel, another device), e.g.
    * `https://inbox.example.com/`. The base of every link the Inbox hands to
@@ -3016,6 +3022,14 @@ export function resolveInboxPhones(
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return coerceConfigBoolean(config.inboxPhones, false);
+}
+
+/** Whether paired agents reach the Inbox's MCP over the tailnet: PLANNOTATOR_INBOX_AGENT_MCP, else config.json `inboxAgentMcp`. */
+export function resolveInboxAgentMcp(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.PLANNOTATOR_INBOX_AGENT_MCP?.trim().toLowerCase();
+  if (v === "1" || v === "true" || v === "on") return true;
+  if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
+  return coerceConfigBoolean(config.inboxAgentMcp, false);
 }
 
 const warnedInvalidInboxPublicUrls = new Set<string>();

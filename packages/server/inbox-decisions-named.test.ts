@@ -13,11 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { INBOX_BRIDGE_POLL_PATH, parseInboxBridgeCommands } from "@plannotator/shared/inbox/connection";
-import type { TailscaleRunner } from "@plannotator/shared/tailscale";
+import { TAGGED_HOST as MAGIC, taggedTailscale } from "../../tests/helpers/inbox-tagged-tailscale";
 import { startInboxServer, type InboxServer } from "./inbox";
 
 type Json = Record<string, any>;
-const MAGIC = "shared-host.tail0000.ts.net";
 const ADA = "ada@example.com";
 const BOB = "bob@example.com";
 const FILE = "release-plan.md";
@@ -43,26 +42,6 @@ async function until(check: () => boolean, ms = 5000): Promise<void> {
     if (Date.now() > end) throw new Error("timed out");
     await Bun.sleep(10);
   }
-}
-
-function taggedTailscale(): TailscaleRunner {
-  const serve = new Map<number, string>();
-  return (args) => {
-    const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
-    if (args[0] === "status") {
-      return ok(JSON.stringify({ BackendState: "Running", Self: { DNSName: `${MAGIC}.`, UserID: 42, Tags: ["tag:server"] }, User: { "42": { ID: 42, LoginName: "tagged-devices" } } }));
-    }
-    if (args[1] === "status") {
-      if (serve.size === 0) return ok("{}");
-      const TCP = Object.fromEntries([...serve.keys()].map((p) => [String(p), { HTTPS: true }]));
-      const Web = Object.fromEntries([...serve].map(([p, proxy]) => [`${MAGIC}:${p}`, { Handlers: { "/": { Proxy: proxy } } }]));
-      return ok(JSON.stringify({ TCP, Web }));
-    }
-    const port = Number(/--https=(\d+)/.exec(args.join(" "))![1]);
-    if (args.includes("off")) serve.delete(port);
-    else serve.set(port, args.at(-1)!);
-    return ok(`https://${MAGIC}:${port}/\n|-- proxy ${args.at(-1)}\n`);
-  };
 }
 
 async function world() {

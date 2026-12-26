@@ -30,8 +30,15 @@ export function CloudSetup({ agent, setup, busy, onRetry, onDone }: { agent: Inb
         <>
           <p className="ib-cl-step-t">Nothing to send {agent.name} yet</p>
           <p className="ib-cl-p" role="alert" data-cloud-no-relay="">
-            This computer could not reach the relay. Check that this computer is online, then try again.
+            Agents on other computers cannot connect yet. Set <code>inboxAgentMcp</code> to <code>true</code> in Plannotator’s config.json, then try again.
           </p>
+        </>
+      ) : setup.kind === 'mcp' ? (
+        <>
+          <p className="ib-cl-step-t">Connect {agent.name} by MCP</p>
+          <p className="ib-cl-p">Its computer has to be on your tailnet. The token is {agent.name}’s own: keep it private. Remove the agent here and it stops working.</p>
+          <CopyBox text={setup.claude} data="mcp-claude" label="Claude Code: run this there · shown only now" />
+          <CopyBox text={setup.json} data="mcp-json" label="Any other MCP client: its settings · shown only now" />
         </>
       ) : setup.kind === 'message' ? (
         <>
