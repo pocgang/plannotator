@@ -99,6 +99,18 @@ test.skipIf(!hasDom)("the tile's second line says where a gated file stands; any
   expect(plain.text).toContain('Markdown');
 });
 
+test.skipIf(!hasDom)('Take back names the version the GO was for, not the one shown now', async () => {
+  const bodies: Record<string, any>[] = [];
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(JSON.stringify({ reply: { id: 'msg_reply' }, questions: [], replayed: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  const given = 'd'.repeat(64);
+  await render(header(spec({ approval: 'approved_earlier', decider: 'ada', decider_action: 'merge pull request 12', decider_is_viewer: true, decided: 'go', decided_sha256: given })));
+  await act(async () => host!.querySelector<HTMLButtonElement>('[data-decision-revoke]')!.click());
+  expect(bodies.find((body) => body.attachment_verdict)?.attachment_verdict).toMatchObject({ sha256: given, verdict: 'revoked' });
+});
+
 test.skipIf(!hasDom)('Approve sends the verdict on the bytes the pane drew, with no native title, then reads Approved', async () => {
   const posts: { url: string; body: Record<string, any> }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {

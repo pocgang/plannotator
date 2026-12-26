@@ -308,13 +308,18 @@ export function inboxDecisionReceiptLine(message: { id?: string; created_at?: st
   return `(Decision receipt${message.id ? ` ${message.id}` : ''}: ${inboxDecisionWord(verdict.verdict)} by ${verdict.by}${message.created_at ? ` at ${message.created_at}` : ''}, for sha256 ${verdict.sha256} only.${about})`;
 }
 
-/** read_thread's line for a decision with a decider, read right before the agent acts: only a standing GO allows the action. */
-export function inboxDecisionStandsLine(fact: InboxApprovalFact, changed: boolean): string {
+/**
+ * read_thread's line for a decision with a decider, read right before the agent acts: only a standing GO allows the
+ * action. `file`: the file now against the version the GO is for; `unknown` when nobody could compare them here.
+ */
+export function inboxDecisionStandsLine(fact: InboxApprovalFact, file: 'same' | 'changed' | 'unknown'): string {
   const verdict = fact.verdict;
   if (!fact.decider || !verdict) return '';
   const head = `Decision on ${inboxReviewTitleLine(fact.name)} by ${fact.decider}: ${inboxDecisionWord(verdict.verdict)}`;
   if (verdict.verdict !== 'approved') return `${head}. Do not act on it.`;
-  return changed ? `${head}, but the file changed since. Do not act on it; ask again with this version.` : `${head}, stands for sha256 ${verdict.sha256}.`;
+  if (file === 'changed') return `${head}, but the file changed since. Do not act on it; ask again with this version.`;
+  if (file === 'unknown') return `${head}, but the Inbox could not check the file: it is gone, unreadable or over 8 MB. Act only if its sha256 is ${verdict.sha256}.`;
+  return `${head}, stands for sha256 ${verdict.sha256}.`;
 }
 
 /** The window's line for a named person's answer: on the file's tile and in its header. `earlier`: the file changed since. */

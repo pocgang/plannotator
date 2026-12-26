@@ -186,6 +186,8 @@ export interface InboxAttachmentState extends InboxAttachment {
   decider_is_viewer?: true;
   /** The `decider`'s own latest answer: a GO they can still take back, a NO-GO, or a GO taken back. Absent while it waits. */
   decided?: 'go' | 'no_go' | 'taken_back';
+  /** The version `decided` is for: taking a GO back names this one, whatever the file is now. */
+  decided_sha256?: string;
   /**
    * A `waiting` file the person set aside with Mark read: the thread no longer waits on it and its tile reads as any
    * file's, but its header still offers Approve and Send Feedback. Absent otherwise, and from an older Inbox.

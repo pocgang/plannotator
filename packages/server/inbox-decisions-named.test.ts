@@ -225,6 +225,35 @@ test("a GO holds for the version read: a changed file is refused, and a later ch
   expect(await w.read(next.thread_id)).toContain(`${FILE} waits for approval (${next.message_id})`);
 });
 
+test("a GO nobody can check any more is never read as standing: the file is gone, or too big to hash here", async () => {
+  const w = await world();
+  const sent = (await w.ask()).structuredContent;
+  expect((await w.decide(ADA, sent, "approved", "go")).status).toBe(200);
+  writeFileSync(join(w.project, FILE), Buffer.alloc(8 * 1024 * 1024 + 1, 97));
+  const big = await w.read(sent.thread_id);
+  expect(big).not.toContain("GO, stands for");
+  expect(big).toContain(`Act only if its sha256 is ${sha(V1)}`);
+  rmSync(join(w.project, FILE));
+  const gone = await w.read(sent.thread_id);
+  expect(gone).not.toContain("GO, stands for");
+  expect(gone).toContain("could not check the file");
+});
+
+test("a GO is taken back by the digest it was given for, whatever became of the file", async () => {
+  const w = await world();
+  const sent = (await w.ask()).structuredContent;
+  const V2 = `${V1}Version 2.\n`;
+  writeFileSync(join(w.project, FILE), V2);
+  expect((await w.decide(ADA, sent, "approved", "go", sha(V2))).status).toBe(200);
+  writeFileSync(join(w.project, FILE), `${V1}Version 3.\n`);
+  const thread = (await (await w.through(ADA, `/api/inbox/threads/${sent.thread_id}/attachments`)).json()) as Json;
+  const state = thread.attachments.find((one: Json) => one.id === sent.attachments[0].id);
+  expect([state.decided, state.decided_sha256]).toEqual(["go", sha(V2)]);
+  expect((await w.decide(ADA, sent, "revoked", "shown", sha(`${V1}Version 3.\n`))).status).not.toBe(200);
+  expect((await w.decide(ADA, sent, "revoked", "back", state.decided_sha256)).status).toBe(200);
+  expect(await w.read(sent.thread_id)).toContain("GO TAKEN BACK. Do not act on it.");
+});
+
 test("NO-GO and a GO taken back both read as: do not act; only the decider takes it back, once", async () => {
   const w = await world();
   const no = (await w.ask()).structuredContent;
