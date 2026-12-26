@@ -157,6 +157,7 @@ import {
   inboxCanvasOn,
   loadConfig,
   resolveInboxAgentMcp,
+  resolveInboxAgentMcpPublic,
   resolveInboxDeciders,
   saveCookieHost,
   parseExperimentalEnv,
@@ -396,6 +397,8 @@ import { DIFF_FONT_SOURCES } from "@plannotator/shared/diff-fonts";
 import { personalAgentConnectedHere } from "./inbox-personal-agents";
 import { createInboxAgentDoor, INBOX_AGENT_DOOR_PATH } from "./inbox-agent-door";
 import { createInboxAgentMcp, INBOX_AGENT_MCP_PATH } from "./inbox-agent-mcp";
+import { createInboxAgentOauth } from "./inbox-agent-oauth";
+import { startInboxAgentPublic } from "./inbox-agent-public";
 import { createInboxCloudWake, type InboxCloudWaker } from "./inbox-cloud-wake";
 import {
   claudePluginBehindInbox,
@@ -7262,7 +7265,11 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   offWakeStatus = (session) => codexWake.status(session) ?? qwenWake.status(session) ?? t3Wake.status(session) ?? antigravityWake.status(session);
 
   const agentMcpOn = () => resolveInboxAgentMcp(loadConfig({ quiet: true }));
+  // The public MCP address (inbox-agent-public.ts), started once the port is open.
+  const agentPublicAt = resolveInboxAgentMcpPublic(loadConfig({ quiet: true }));
+  let agentPublic: { url: string; port: number; connectCode: (deviceId: string) => string; stop: () => void } | null = null;
   const cloudAgents = createInboxCloudAgents({
+    publicMcp: () => agentPublic,
     mcpUrl: () => {
       if (!agentMcpOn()) return undefined;
       const url = tailscale.state().url;
@@ -11429,7 +11436,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         if (isCrossSiteRequest(req)) return json(INBOX_CROSS_SITE_BODY, 403);
         // An own start's agents are the thread's, never Settings' list.
         const cloudView = () => ({ agents: cloudAgents.listed().map(cloudAgents.view) });
-        if (path === "/api/inbox/cloud-agents" && req.method === "GET") return json({ ...cloudView(), available: agentMcpOn() || (await cloudGate.available(cloudAgents.listed().length)) });
+        if (path === "/api/inbox/cloud-agents" && req.method === "GET") return json({ ...cloudView(), available: agentMcpOn() || agentPublic !== null || (await cloudGate.available(cloudAgents.listed().length)) });
         if (req.method !== "POST") return json({ error: "Use POST." }, 405);
         // Paired agents (pairing, Test, keys, the wake address) are not behind `cloud-agents`, which is boat and Conductor alone.
         const body = await readBody(req);
@@ -13556,6 +13563,20 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     },
   });
   tailscale.start();
+  if (agentPublicAt) {
+    try {
+      const url = new URL(INBOX_AGENT_MCP_PATH, agentPublicAt.url).href;
+      const oauth = createInboxAgentOauth({
+        dataDir,
+        origin: agentPublicAt.url,
+        resource: url,
+        agentName: (deviceId) => (phones?.agentDevices.byId(deviceId)?.revoked_at === null ? (cloudAgents.byDevice(deviceId)?.name ?? null) : null),
+      });
+      agentPublic = { url, connectCode: oauth.connectCode, ...startInboxAgentPublic({ ...agentPublicAt, mcp: agentMcp, oauth }) };
+    } catch (error) {
+      process.stderr.write(`[plannotator] The public MCP address did not start: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
   decisionReceipts.resume();
   cfAccess = createInboxCfAccess({
     dataDir,
@@ -13922,6 +13943,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     coordinatorMadeNotes?.close();
     coordinatorSwitch?.close();
     void mcp.close().catch(() => {});
+    agentPublic?.stop();
     server.stop(true);
     // The tailnet mapping and the door listener, the Wi-Fi listener and its
     // Bonjour record, before a restart starts the new run.

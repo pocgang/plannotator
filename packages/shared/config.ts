@@ -985,6 +985,15 @@ export interface PlannotatorConfig {
    */
   inboxAgentMcp?: boolean;
   /**
+   * The public https address (origin only) of the paired agents' MCP, for
+   * agents outside the tailnet (packages/server/inbox-agent-public.ts).
+   * Default: none, nothing listens. PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_URL
+   * overrides it. Config only; read at start.
+   */
+  inboxAgentMcpPublicUrl?: string;
+  /** The loopback port that address is forwarded to. Default 19480; PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_PORT overrides it. */
+  inboxAgentMcpPublicPort?: number;
+  /**
    * The address the person opens the Plannotator Inbox at when it is not this
    * computer's localhost (a reverse proxy, a tunnel, another device), e.g.
    * `https://inbox.example.com/`. The base of every link the Inbox hands to
@@ -3030,6 +3039,19 @@ export function resolveInboxAgentMcp(config: PlannotatorConfig, env: NodeJS.Proc
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return coerceConfigBoolean(config.inboxAgentMcp, false);
+}
+
+/** The public address of the paired agents' MCP and the loopback port behind it, or null: none, or not an https origin (said once on stderr). */
+export function resolveInboxAgentMcpPublic(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): { url: string; port: number } | null {
+  const raw = (env.PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_URL ?? config.inboxAgentMcpPublicUrl ?? "").toString().trim();
+  if (raw === "" || raw === "off") return null;
+  const url = URL.canParse(raw) ? new URL(raw) : null;
+  const port = Number(env.PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_PORT ?? config.inboxAgentMcpPublicPort ?? 19480);
+  if (!url || url.protocol !== "https:" || url.href !== `${url.origin}/` || !Number.isInteger(port) || port < 0 || port > 65535) {
+    process.stderr.write("[plannotator] Warning: inboxAgentMcpPublicUrl must be an https address with no path, and its port a number. Agents get no public address.\n");
+    return null;
+  }
+  return { url: url.origin, port };
 }
 
 const warnedInvalidInboxPublicUrls = new Set<string>();

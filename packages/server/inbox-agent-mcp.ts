@@ -20,8 +20,9 @@ const INSTRUCTIONS =
   "Nothing calls you when an answer comes unless a wake address is set: read the thread again. Act only on a decision receipt line, and read it again right before you act.";
 
 export function createInboxAgentMcp(door: Pick<ReturnType<typeof createInboxAgentDoor>, "paired">) {
-  const handle = async (req: Request): Promise<Response> => {
-    const agent = door.paired(req);
+  /** `signedIn`: the agent device of an OAuth token (inbox-agent-public.ts), whose token is not the pairing's own. */
+  const handle = async (req: Request, signedIn: string | null = null): Promise<Response> => {
+    const agent = door.paired(req, signedIn);
     if (agent instanceof Response) return agent;
     const handler = createMcpHandler(
       () => {

@@ -445,8 +445,10 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
   };
 
   /** A paired agent's tools and calls, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
-  const paired = (req: Request): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
-    const found = deviceOf(req);
+  const paired = (req: Request, signedIn: string | null = null): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
+    const known = signedIn === null ? null : context.devices();
+    const own = known?.byId(signedIn!) ?? null;
+    const found = known && own ? { devices: known, device: own } : deviceOf(req);
     if (found instanceof Response) return found;
     const { devices, device } = found;
     const agent = agents.byDevice(device.id);
