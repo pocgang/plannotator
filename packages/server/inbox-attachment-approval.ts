@@ -83,10 +83,11 @@ export function markApproval(attachments: InboxAttachment[] | undefined, index: 
  */
 export async function checkedAttachmentVerdict(store: InboxStore, messageId: string, raw: unknown): Promise<void> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new InboxError("validation_error", "attachment_verdict: { attachment_id, sha256, verdict }.", { field: "attachment_verdict" });
-  const { attachment_id: id, sha256 } = raw as Record<string, unknown>;
+  const { attachment_id: id, sha256, verdict } = raw as Record<string, unknown>;
   const file = store.message(messageId)?.attachments?.find((attachment) => attachment.id === id && attachment.needs_approval === true);
   if (!file) throw new InboxError("validation_error", "attachment_verdict: this message asks no approval of that file.", { field: "attachment_verdict" });
-  if (sha256 === file.sent_sha256) return;
+  // Taking a GO back names the version the GO was for (the store checks it), which the file may no longer be.
+  if (sha256 === file.sent_sha256 || verdict === "revoked") return;
   const now = await inboxAttachmentCurrentInfo(file, { hash: "always" });
   if (!now.ok || now.sha256 !== sha256) throw new InboxError("attachment_version_changed", INBOX_APPROVAL_CHANGED_TEXT);
 }
@@ -101,7 +102,7 @@ export function withApprovalStates(store: InboxStore, threadId: string, all: Inb
   return states.map((plain) => {
     const fact = facts.find((f) => f.attachment_id === plain.id);
     if (!fact) return plain;
-    const state = fact.decider !== null && fact.verdict ? { ...plain, decided: DECIDED[fact.verdict.verdict] } : plain;
+    const state = fact.decider !== null && fact.verdict ? { ...plain, decided: DECIDED[fact.verdict.verdict], decided_sha256: fact.verdict.sha256 } : plain;
     if (!inboxApprovalWaits(fact)) {
       const approval = inboxAttachmentApprovalOf(fact, state.current?.sha256 ?? null);
       return approval ? { ...state, approval } : state;
@@ -133,14 +134,14 @@ export function approvalSendLine(store: InboxStore, messageId: string): string {
   return approvedBefore ? `${withdrawn}\n${inboxApprovalEarlierSendLine(file.name)}` : withdrawn;
 }
 
-/** The approved bytes are not the file's now (a file over 8 MB, or one that cannot be read, is not judged). Synchronous: read_thread's far door answers at once. */
-function changedSinceApproved(file: InboxAttachment, sha256: string): boolean {
-  if (folderHeld(file.path)) return false;
+/** The file now against the approved bytes; `unknown` for one over 8 MB, or that cannot be read. Synchronous: read_thread's far door answers at once. */
+function sinceApproved(file: InboxAttachment | undefined, sha256: string): "same" | "changed" | "unknown" {
+  if (!file || folderHeld(file.path)) return "unknown";
   try {
-    if (statSync(file.path).size > APPROVED_HASH_MAX_BYTES) return false;
-    return createHash("sha256").update(readFileSync(file.path)).digest("hex") !== sha256;
+    if (statSync(file.path).size > APPROVED_HASH_MAX_BYTES) return "unknown";
+    return createHash("sha256").update(readFileSync(file.path)).digest("hex") === sha256 ? "same" : "changed";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 const APPROVED_HASH_MAX_BYTES = 8 * 1024 * 1024;
@@ -161,11 +162,11 @@ export function approvalReadLines(store: InboxStore, threadId: string): string[]
     }
     const file = message.attachments?.find((attachment) => attachment.id === fact.attachment_id);
     if (fact.decider !== null) {
-      lines.push(inboxDecisionStandsLine(fact, !!file && !!fact.verdict && changedSinceApproved(file, fact.verdict.sha256)));
+      if (fact.verdict) lines.push(inboxDecisionStandsLine(fact, sinceApproved(file, fact.verdict.sha256)));
       continue;
     }
     if (fact.verdict?.verdict !== "approved") continue;
-    if (file && changedSinceApproved(file, fact.verdict.sha256)) lines.push(inboxApprovalReadLine(fact.name, "approved_earlier", fact.message_id));
+    if (sinceApproved(file, fact.verdict.sha256) === "changed") lines.push(inboxApprovalReadLine(fact.name, "approved_earlier", fact.message_id));
   }
   return lines;
 }
