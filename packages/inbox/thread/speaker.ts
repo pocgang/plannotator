@@ -40,7 +40,7 @@ export function threadSpeaker(message: InboxMessageWire, sessionName: string | n
   // The person's assistant passing their words on (`coordinator_note.kind` `assistant`): its name, then "for you".
   // A subagent's message: its own name after its session's, always (inbox-subagents.md).
   const label = message.author.kind === 'agent' && message.author.subagent ? message.author.subagent.name : agent && !named && sessionLabel && sessionLabel !== kind ? sessionLabel : message.coordinator_note?.kind === 'assistant' ? 'for you' : null;
-  const name = named ?? (agent ? more.counted : null) ?? kind ?? message.coordinator_note?.name ?? inboxAuthorShownName(message.author);
+  const name = named ?? (agent ? more.counted : null) ?? kind ?? message.coordinator_note?.name ?? message.attachment_verdict?.by ?? inboxAuthorShownName(message.author);
   return { kind, named, label, name, shown: label ? authorWithLabel(name, label).shown : name, model: agent ? (more.model ?? null) : null };
 }
 

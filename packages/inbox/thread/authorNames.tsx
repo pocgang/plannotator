@@ -154,7 +154,7 @@ export function useThreadAuthors(input: Parameters<typeof threadAuthorNames>[0] 
   );
   // Parts drawn outside the pane (the review screen, the swarm's ghost thread) read the same names (authorNameContext.ts).
   useEffect(() => publishAuthorNames(thread.thread_id, sharedName), [thread.thread_id, sharedName]);
-  const nameOf = useCallback((message: InboxMessageWire) => sharedName(message) ?? (message.author.kind === 'agent' ? messageAuthorName(message) : inboxAuthorShownName(message.author)), [sharedName]);
+  const nameOf = useCallback((message: InboxMessageWire) => sharedName(message) ?? (message.author.kind === 'agent' ? messageAuthorName(message) : (message.attachment_verdict?.by ?? inboxAuthorShownName(message.author))), [sharedName]);
   const models = useMemo(() => new Map(names ? sessions.flatMap((s) => s.sessions.map((id) => [id, s.model ?? null] as const)) : []), [names, sessions]);
   const menus = useMemo(() => {
     const out = new Map<string, AuthorMenu>();

@@ -1,3 +1,4 @@
+import { inboxDecidedLine } from '@plannotator/core/inbox-review';
 import { FoldChev } from '@plannotator/ui/components/inbox-thread/FoldChev';
 import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { inboxHtmlBlocksOf } from '@plannotator/core/inbox-artifact-pins';
@@ -145,11 +146,20 @@ export type TilePinOf = (attachment: InboxAttachmentState) => { threadId: string
 const TALL_RATIO = 0.62;
 
 /** A gated file's tile line, in place of its kind (the owner's words, 2026-12-09). */
-export const APPROVAL_LINE: Record<NonNullable<InboxAttachmentState['approval']>, string> = {
+const APPROVAL_LINE: Record<NonNullable<InboxAttachmentState['approval']>, string> = {
   waiting: 'Needs your approval',
   approved: 'Approved',
   approved_earlier: 'Approved an earlier version',
 };
+
+/** The tile's line for where a gated file stands, or null (its kind line). One assigned to a named person says who decides, never "your" to anyone else. */
+function approvalLine(attachment: InboxAttachmentState): string | null {
+  const { decider, decided } = attachment;
+  if (decider && decided) return inboxDecidedLine(decider, decided, attachment.approval === 'approved_earlier');
+  const approval = approvalShown(attachment);
+  if (decider && approval === 'waiting') return attachment.decider_is_viewer ? 'Needs your GO or NO-GO' : `Waits for ${decider}`;
+  return approval && APPROVAL_LINE[approval];
+}
 
 /** Where a gated file stands on its tile, or null: not gated, or a Mark read set its wait aside (its kind line, then). */
 export function approvalShown(attachment: InboxAttachmentState): NonNullable<InboxAttachmentState['approval']> | null {
@@ -195,8 +205,8 @@ function GalleryImage({
   // A changed image keeps its comment count beside the changed line.
   const detail = `${changed ?? sizeLine(image)}${count > 0 ? `, ${plural(count, 'comment')}` : ''}`;
   // A gated image says where it stands under its picture, as its tile does.
-  const standing = approvalShown(image);
-  const label = `View ${image.name}, ${inboxAttachmentKindLabel(image.kind, image.name, image.media_type)}${standing ? `, ${APPROVAL_LINE[standing]}` : ''}${changed ? `, ${changed.toLowerCase()}` : ''}${count > 0 ? `, ${plural(count, 'comment')}` : ''}`;
+  const standing = approvalLine(image);
+  const label = `View ${image.name}, ${inboxAttachmentKindLabel(image.kind, image.name, image.media_type)}${standing ? `, ${standing}` : ''}${changed ? `, ${changed.toLowerCase()}` : ''}${count > 0 ? `, ${plural(count, 'comment')}` : ''}`;
   // A very wide picture shows whole, as wide as the message and never past its own size; its height follows.
   const frame = wide
     ? { flex: `1 1 ${Math.max(width, 240)}px`, maxWidth: `min(100%, ${Math.max(width, 240)}px)` }
@@ -261,8 +271,8 @@ function GalleryImage({
       <span className="ib-gal-cap">
         <FileName name={image.name} className="ib-nm" />
         {standing ? (
-          <span className="ib-kd ib-apv" data-approval={standing}>
-            {APPROVAL_LINE[standing]}
+          <span className="ib-kd ib-apv" data-approval={image.approval ?? image.decided}>
+            {standing}
           </span>
         ) : (
           <span className={changed ? 'ib-ch' : 'ib-kd'}>{detail}</span>
@@ -423,10 +433,10 @@ export function AttachmentTiles({
           const text = (
             <span className="ib-att-text">
               <FileName name={attachment.name} className="ib-nm" />
-              {approvalShown(attachment) ? (
+              {approvalLine(attachment) ? (
                 // A file the agent asked to approve: where it stands takes the kind line's place (AttachmentApproval).
-                <span className="ib-kd ib-apv" id={detailId} data-approval={attachment.approval}>
-                  {APPROVAL_LINE[attachment.approval!]}
+                <span className="ib-kd ib-apv" id={detailId} data-approval={attachment.approval ?? attachment.decided}>
+                  {approvalLine(attachment)}
                 </span>
               ) : marked ? (
                 <span className="ib-kd" id={detailId} data-file-mark="">
