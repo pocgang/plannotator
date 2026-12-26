@@ -449,8 +449,9 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
   /** A paired agent's tools and calls in its own threads, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
   const paired = (req: Request, signedIn: string | null = null): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
     const known = signedIn === null ? null : context.devices();
-    const signedInDevice = known?.byId(signedIn!) ?? null;
-    const found = known && signedInDevice ? { devices: known, device: signedInDevice } : deviceOf(req);
+    const signedInDevice = signedIn === null ? null : known?.byId(signedIn);
+    // A sign-in that names no agent is refused, never tried as a token.
+    const found = signedIn === null ? deviceOf(req) : known && signedInDevice ? { devices: known, device: signedInDevice } : refuse(401, "device_revoked", "This cloud agent was removed from the Inbox. Pair it again.");
     if (found instanceof Response) return found;
     const { devices, device } = found;
     const agent = agents.byDevice(device.id);

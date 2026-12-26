@@ -32,9 +32,11 @@ export function startInboxAgentPublic(options: {
       try {
         if (url.pathname !== INBOX_AGENT_MCP_PATH) return (await oauth.handle(req, url)) ?? refuse(404, "Not found");
         const token = /^Bearer\s+(\S+)$/i.exec((req.headers.get("authorization") ?? "").trim())?.[1];
-        const answer = await mcp.handle(req, token ? oauth.deviceOf(token) : null);
-        if (answer.status !== 401) return answer;
-        return refuse(401, "Sign in first: this address needs a paired agent's token.", challenge);
+        // Only a token of this address's own sign-in counts: the pairing's token (`tok_…`) is for the tailnet.
+        const device = token ? oauth.deviceOf(token) : null;
+        const answer = device === null ? null : await mcp.handle(req, device);
+        if (answer && answer.status !== 401) return answer;
+        return refuse(401, "Sign in first: this address takes only its own sign-in.", challenge);
       } catch {
         return refuse(500, "The Inbox could not answer.");
       }

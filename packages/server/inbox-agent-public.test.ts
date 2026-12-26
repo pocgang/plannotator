@@ -52,7 +52,7 @@ async function world() {
   const port = freePort();
   writeFileSync(
     join(dataDir, "config.json"),
-    JSON.stringify({ inboxTailscale: true, inboxTailscaleAllow: [ADA], inboxDeciders: { ada: ADA }, inboxAgentMcpPublicUrl: ORIGIN, inboxAgentMcpPublicPort: port }),
+    JSON.stringify({ inboxTailscale: true, inboxTailscaleAllow: [ADA], inboxDeciders: { ada: ADA }, inboxAgentMcp: true, inboxAgentMcpPublicUrl: ORIGIN, inboxAgentMcpPublicPort: port }),
   );
   for (const name of ENV) delete process.env[name];
   process.env.PLANNOTATOR_DATA_DIR = dataDir;
@@ -152,6 +152,52 @@ test("a standard MCP client signs in by itself with the one-time code, asks a na
   expect(forged.status).toBe(404);
   expect((await ada(`/api/inbox/messages/${message_id}/reply`, answer)).status).toBe(200);
   expect((await call("read_thread", { thread_id })).content[0]!.text).toMatch(/Decision receipt msg_\w+: GO by ada/);
+});
+
+test("only a sign-in opens the public address: the token of the agent's tailnet pairing does not", async () => {
+  const w = await world();
+  const { setup } = await w.pair();
+  const { headers } = JSON.parse(setup.json).mcpServers["plannotator-inbox"] as { headers: { Authorization: string } };
+  const pairing = headers.Authorization.replace("Bearer ", "");
+  expect(pairing).toStartWith("tok_");
+  expect(await w.initialize(pairing)).toBe(401);
+});
+
+test("two agents signed in at the public address reach their own threads only, and removing one leaves the other", async () => {
+  const w = await world();
+  const agent = async (name: string) => {
+    const paired = await w.pair(name);
+    const { client: id, code } = await w.signIn(paired.code);
+    const { access_token } = (await w.redeem(id, code)).json;
+    const client = new Client({ name, version: "1.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(MCP), { requestInit: { headers: { Authorization: `Bearer ${access_token}` } }, fetch: w.outsideFetch as typeof fetch }));
+    cleanups.push(() => client.close());
+    const call = async (tool: string, args: Json = {}) => (await client.callTool({ name: tool, arguments: args })) as { isError?: boolean; content: { text: string }[]; structuredContent: Json };
+    return { client, call, session: paired.session };
+  };
+  const first = await agent("Kestrel");
+  const second = await agent("Second");
+  expect((await second.client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["fetch_file", "read_thread", "send_message", "whoami"]);
+  const { thread_id, message_id } = (await first.call("send_message", { subject: "Zebra launch", body: "The zebra plan.", attachments: [{ name: "zebra.md", data: Buffer.from("# Zebra\n").toString("base64") }] })).structuredContent;
+
+  const tries: [string, Json][] = [
+    ["read_thread", { thread_id }],
+    ["read_thread", { message_id }],
+    ["send_message", { reply_to: message_id, body: "Let me in." }],
+    ["fetch_file", { message_id, file: "zebra.md" }],
+    ["search", { query: "zebra" }],
+  ];
+  for (const [tool, args] of tries) expect([tool, (await second.call(tool, args)).isError]).toEqual([tool, true]);
+  expect(JSON.stringify([await second.call("whoami"), await second.call("read_thread")])).not.toMatch(/zebra|kestrel/i);
+
+  // A person tags the second agent: that thread and its file open to it.
+  await w.window(`/api/inbox/messages/${message_id}/reply`, { questions: [], words: "Second, please look.", idempotency_key: "tag", tags: [{ host: "cloud", session: second.session }] });
+  expect((await second.call("read_thread", { thread_id })).content[0]!.text).toContain("Second, please look.");
+  expect((await second.call("fetch_file", { message_id, file: "zebra.md" })).isError).toBeFalsy();
+
+  await w.window(`/api/inbox/cloud-agents/${first.session}/remove`, {});
+  await expect(first.call("whoami")).rejects.toThrow();
+  expect((await second.call("whoami")).content[0]!.text).toContain("You are Second");
 });
 
 test("nothing else is behind the public address, and only its own name is answered", async () => {
