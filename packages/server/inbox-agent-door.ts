@@ -446,17 +446,11 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     return serve(found.devices, found.device, request, null);
   };
 
-<<<<<<< HEAD
-  /** A paired agent's tools and calls, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
+  /** A paired agent's tools and calls in its own threads, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
   const paired = (req: Request, signedIn: string | null = null): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
     const known = signedIn === null ? null : context.devices();
-    const own = known?.byId(signedIn!) ?? null;
-    const found = known && own ? { devices: known, device: own } : deviceOf(req);
-=======
-  /** A paired agent's tools and calls in its own threads, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
-  const paired = (req: Request): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
-    const found = deviceOf(req);
->>>>>>> feat/agent-mcp-over-tailnet
+    const signedInDevice = known?.byId(signedIn!) ?? null;
+    const found = known && signedInDevice ? { devices: known, device: signedInDevice } : deviceOf(req);
     if (found instanceof Response) return found;
     const { devices, device } = found;
     const agent = agents.byDevice(device.id);
