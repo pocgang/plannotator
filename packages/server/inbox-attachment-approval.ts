@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { InboxAttachment, InboxAttachmentState } from "@plannotator/core/inbox-types";
-import { INBOX_APPROVAL_CHANGED_TEXT, inboxApprovalEarlierSendLine, inboxApprovalReadLine, inboxApprovalWaits, inboxApprovalWithdrawnLine, inboxAttachmentApprovalOf } from "@plannotator/core/inbox-review";
+import { INBOX_APPROVAL_CHANGED_TEXT, inboxDecisionStandsLine, inboxApprovalEarlierSendLine, inboxApprovalReadLine, inboxApprovalWaits, inboxApprovalWithdrawnLine, inboxAttachmentApprovalOf } from "@plannotator/core/inbox-review";
 import { inboxAttachmentCurrentInfo } from "@plannotator/shared/inbox/attachments";
 import { InboxError } from "@plannotator/shared/inbox/schema";
 import type { InboxStore } from "@plannotator/shared/inbox/store";
@@ -50,10 +50,31 @@ export function approvalRefusal(error: unknown, index: number | null, added: boo
   return new InboxError(error.code, `approval: ${error.message.slice(field.length + 2)}`, { field: "approval" });
 }
 
+export type InboxDecisionAsk = Required<Pick<InboxAttachment, "decider" | "decider_action">>;
+
+/**
+ * send_message's `decider`: the name of the one person the approval is for, as config.json `inboxDeciders` has it.
+ * Refused rather than dropped when it cannot hold: a decision meant for one person never goes out open to all.
+ */
+export function checkedDecider(input: { decider?: unknown; action?: unknown; approval?: unknown }, names: readonly string[]): InboxDecisionAsk | null {
+  const { decider, approval } = input;
+  const refuse = (text: string, field = "decider"): never => {
+    throw new InboxError("validation_error", `${field}: ${text}`, { field });
+  };
+  if (decider === undefined || decider === null) return input.action === undefined || input.action === null ? null : refuse("only with `decider`.", "action");
+  if (typeof decider !== "string" || decider.trim() === "") return refuse("the name of one person.");
+  if (approval === undefined || approval === null) return refuse("only with `approval`, the file they decide on.");
+  const name = decider.trim().toLowerCase();
+  const action = typeof input.action === "string" ? input.action.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim() : "";
+  if (action === "" || action.length > 200) return refuse("the one thing a GO allows, in one line of at most 200 characters.", "action");
+  if (names.includes(name)) return { decider: name, decider_action: action };
+  return refuse(names.length > 0 ? `nobody here has that name. One of: ${names.join(", ")}.` : "this Inbox has no named people (inboxDeciders in config.json).");
+}
+
 /** The recorded attachments with the approval's own marked. */
-export function markApproval(attachments: InboxAttachment[] | undefined, index: number | null): InboxAttachment[] | undefined {
+export function markApproval(attachments: InboxAttachment[] | undefined, index: number | null, ask: InboxDecisionAsk | null = null): InboxAttachment[] | undefined {
   if (!attachments || index === null || !attachments[index]) return attachments;
-  return attachments.map((attachment, at) => (at === index ? { ...attachment, needs_approval: true as const } : attachment));
+  return attachments.map((attachment, at) => (at === index ? { ...attachment, needs_approval: true as const, ...ask } : attachment));
 }
 
 /**
@@ -70,13 +91,17 @@ export async function checkedAttachmentVerdict(store: InboxStore, messageId: str
   if (!now.ok || now.sha256 !== sha256) throw new InboxError("attachment_version_changed", INBOX_APPROVAL_CHANGED_TEXT);
 }
 
-/** The thread's attachment states, each gated file with where it stands. */
-export function withApprovalStates(store: InboxStore, threadId: string, states: InboxAttachmentState[]): InboxAttachmentState[] {
+const DECIDED = { approved: "go", changes_requested: "no_go", revoked: "taken_back" } as const;
+
+/** The thread's attachment states, each gated file with where it stands. `viewer`: the name of the login that reads them. */
+export function withApprovalStates(store: InboxStore, threadId: string, all: InboxAttachmentState[], viewer: string | null = null): InboxAttachmentState[] {
+  const states = viewer === null ? all : all.map((state) => (state.decider === viewer ? { ...state, decider_is_viewer: true as const } : state));
   const facts = store.approvalFacts(threadId);
   if (facts.length === 0) return states;
-  return states.map((state) => {
-    const fact = facts.find((f) => f.attachment_id === state.id);
-    if (!fact) return state;
+  return states.map((plain) => {
+    const fact = facts.find((f) => f.attachment_id === plain.id);
+    if (!fact) return plain;
+    const state = fact.decider !== null && fact.verdict ? { ...plain, decided: DECIDED[fact.verdict.verdict] } : plain;
     if (!inboxApprovalWaits(fact)) {
       const approval = inboxAttachmentApprovalOf(fact, state.current?.sha256 ?? null);
       return approval ? { ...state, approval } : state;
@@ -134,8 +159,12 @@ export function approvalReadLines(store: InboxStore, threadId: string): string[]
       if (store.approvalOpen(fact)) lines.push(inboxApprovalReadLine(fact.name, "waiting", fact.message_id));
       continue;
     }
-    if (fact.verdict?.verdict !== "approved") continue;
     const file = message.attachments?.find((attachment) => attachment.id === fact.attachment_id);
+    if (fact.decider !== null) {
+      lines.push(inboxDecisionStandsLine(fact, !!file && !!fact.verdict && changedSinceApproved(file, fact.verdict.sha256)));
+      continue;
+    }
+    if (fact.verdict?.verdict !== "approved") continue;
     if (file && changedSinceApproved(file, fact.verdict.sha256)) lines.push(inboxApprovalReadLine(fact.name, "approved_earlier", fact.message_id));
   }
   return lines;

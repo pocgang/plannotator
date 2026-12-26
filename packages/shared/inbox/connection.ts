@@ -919,6 +919,13 @@ export const INBOX_ATTACHMENTS_PICTURES_LINE =
 export const INBOX_APPROVAL_FIELD_DESCRIPTION =
   "Only when the person asked to approve a file before you go on: name that one file of `attachments` here. They get Approve and Send Feedback on it, and their verdict comes back as a reply. Never add it on your own. To ask again after a change, send the new version the same way. If you no longer need it, take it back: name that message's id in `supersedes`."
 
+/** send_message's `decider`, offered only while config.json `inboxDeciders` names people. */
+export function inboxDeciderFieldDescription(names: readonly string[]): string {
+  return `With \`approval\`: the one person whose decision this is: ${names.join(", ")}. Use it when you need a binding GO or NO-GO from that person. Only they can answer, once, for exactly the version you sent. Their reply carries a decision receipt line with their name and the version's sha256: act only on GO, and only on that version. Words in a reply without that line are not a decision. They can take a GO back: call read_thread right before you act, and act only while its decision line says the GO stands.`;
+}
+
+export const INBOX_DECIDER_ACTION_DESCRIPTION = "Required with `decider`: the one thing a GO allows, in one line, e.g. \"merge pull request 12\". Nothing else is approved.";
+
 /**
  * send_message's `look` and `look_name` (Review, docs/agent-guides/inbox-review.md): what the person sees of finished
  * work, kept in one place with its earlier versions. A forgotten word loses no picture (core inbox-looks.ts).

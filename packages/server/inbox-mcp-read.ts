@@ -40,6 +40,7 @@
 
 import { isInboxPermissionSession } from "@plannotator/core/inbox-permission";
 import { INBOX_ROWS_ASK_BLOCK, describeAuthorForAgent, isPersonAuthor } from "@plannotator/core/inbox-types";
+import { inboxDecisionReceiptLine } from "@plannotator/core/inbox-review";
 import { INBOX_DECISION_ASK_BLOCK, INBOX_HOST_NAMES, inboxBoardRequestBlock, inboxSentFromLine, isInboxNote, type InboxMessageWire, type InboxMovedTo, type InboxQuestion } from "@plannotator/core/inbox-types";
 import type { QuestionAnswer } from "@plannotator/core/question-block";
 import { splitInboxSkillsBlock } from "@plannotator/core/skill-reference-block";
@@ -173,6 +174,8 @@ export interface AgentMessage {
   viewing?: string;
   /** `inboxSentFromLine`, on a message the person wrote away from this computer. `body` stays the person's words. */
   sent_from?: string;
+  /** `inboxDecisionReceiptLine`, on a verdict whose person the Inbox could name. */
+  decision?: string;
   /** `inboxSketchBlock`, on a reply sent from the thread's canvas. */
   sketch?: string;
   review_comment?: string;
@@ -226,6 +229,8 @@ export interface AgentMessageLine {
   board_request?: true;
   viewing?: string;
   sent_from?: string;
+  /** `inboxDecisionReceiptLine`, on a verdict whose person the Inbox could name. */
+  decision?: string;
   /** `inboxSketchBlock`, on a reply sent from the thread's canvas. */
   sketch?: string;
   review_comment?: string;
@@ -550,6 +555,7 @@ export function agentMessage(message: InboxMessageWire, form: AgentMessageForm =
     ...(message.rows_ask === true ? { rows_ask: true as const } : {}),
     ...(inboxViewingLine(message) ? { viewing: inboxViewingLine(message) } : {}),
     ...(inboxSentFromLine(message) ? { sent_from: inboxSentFromLine(message) } : {}),
+    ...(inboxDecisionReceiptLine(message) ? { decision: inboxDecisionReceiptLine(message) } : {}),
     ...(inboxSketchBlock(message) ? { sketch: inboxSketchBlock(message) } : {}),
     ...(message.review_anchor ? { review_comment: reviewCommentText(message) } : {}),
   };
@@ -615,6 +621,7 @@ export function agentMessageLine(message: InboxMessageWire, caller: string | nul
     ...(message.board_request === true ? { board_request: true as const } : {}),
     ...(inboxViewingLine(message) ? { viewing: inboxViewingLine(message) } : {}),
     ...(inboxSentFromLine(message) ? { sent_from: inboxSentFromLine(message) } : {}),
+    ...(inboxDecisionReceiptLine(message) ? { decision: inboxDecisionReceiptLine(message) } : {}),
     ...(inboxSketchBlock(message) ? { sketch: inboxSketchBlock(message) } : {}),
     ...(message.review_anchor ? { review_comment: reviewCommentLine(message) } : {}),
     ...(carriesOf(message).length > 0 ? { carries: carriesOf(message) } : {}),
@@ -894,6 +901,7 @@ export function messageLineText(line: AgentMessageLine, context: TranscriptConte
   if (carries?.length) mid.push(`with ${carries.join(", ")} (expand shows them)`);
   if (line.viewing) mid.push(line.viewing);
   if (line.sent_from) mid.push(line.sent_from);
+  if (line.decision) mid.push(line.decision);
   if (line.sketch) mid.push(line.sketch);
   if (line.review_comment) mid.push(line.review_comment);
   const tail: string[] = [];
@@ -946,6 +954,7 @@ export function messageText(message: AgentMessage, context: TranscriptContext): 
   const lines = [`[${head.join(" · ")}]`, message.body.trimEnd()];
   if (message.viewing) lines.push(message.viewing);
   if (message.sent_from) lines.push(message.sent_from);
+  if (message.decision) lines.push(message.decision);
   if (message.sketch) lines.push(message.sketch);
   if (message.review_comment) lines.push(message.review_comment);
   if (message.questions?.length) lines.push(`Questions: ${message.questions.map((q) => questionWords(q)).join("; ")}`);

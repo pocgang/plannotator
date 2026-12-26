@@ -49,7 +49,7 @@ function filesLine(names: readonly string[]): string {
 }
 
 export interface InboxRowPreviewInput {
-  message: Pick<InboxMessage, 'author' | 'body' | 'attachments' | 'guide' | 'reask' | 'skill_reaction' | 'plan_result'>;
+  message: Pick<InboxMessage, 'author' | 'body' | 'attachments' | 'guide' | 'reask' | 'skill_reaction' | 'plan_result'> & Partial<Pick<InboxMessage, 'attachment_verdict'>>;
   /** `inboxRowPreviewWords(message)`, when the caller keeps it. */
   words?: string;
   /** An agent message's own questions and action items. */
@@ -91,7 +91,8 @@ function rowText(input: InboxRowPreviewInput, asking?: InboxRowPreviewQuestion):
     const planDid = inboxPlanDidWords(message);
     if (planDid) return `You ${planDid.charAt(0).toLowerCase()}${planDid.slice(1)}`;
     const words = wordsOf();
-    if (words) return cut(`You: ${words}`);
+    // A named decision is that person's, whoever reads the list.
+    if (words) return cut(`${message.attachment_verdict?.by ?? 'You'}: ${words}`);
     const answers = (input.answered ?? []).filter((q) => q.answer !== null && q.kind !== 'action');
     const picked = answers.filter((q) => q.answer!.skipped !== true);
     if (picked.length === 1 && picked[0]!.permission) {

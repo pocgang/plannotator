@@ -24,6 +24,7 @@
 
 import { reviewAnchorBlock, reviewBatchBlock, reviewFollowUpLine, type InboxReviewAnchor } from "@plannotator/core/review-threads";
 import { INBOX_ROWS_ASK_BLOCK, inboxSentFromLine } from "@plannotator/core/inbox-types";
+import { inboxDecisionReceiptLine, type InboxAttachmentVerdictRecord } from "@plannotator/core/inbox-review";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -138,7 +139,7 @@ export function inboxSketchBlock(message: { thread_id?: string; sketch?: InboxRe
 }
 
 /**
- * The words an agent reads for a person's message: its body, then `inboxViewingLine`, then
+ * The words an agent reads for a person's message: its body, then `inboxDecisionReceiptLine`, `inboxViewingLine`, then
  * `inboxSentFromLine` (written away from this computer), then `inboxSketchBlock` (sent from the thread's canvas),
  * then `inboxAttachedLines`, then, on a message sent with compose's Board chip on,
  * the Board request (`inboxBoardRequestBlock`), or on an Ask from Decision data its
@@ -147,12 +148,14 @@ export function inboxSketchBlock(message: { thread_id?: string; sketch?: InboxRe
 export function inboxBodyForAgent(message: {
   body: string;
   thread_id?: string;
+  created_at?: string;
   attachments?: readonly InboxAttachment[] | null;
   board_request?: true;
   decision_ask?: true;
   rows_ask?: true;
   viewing?: InboxReplyViewing | null;
   sent_from?: unknown;
+  attachment_verdict?: InboxAttachmentVerdictRecord | null;
   sketch?: InboxReplySketch | null;
   id?: string;
   review_anchor?: InboxReviewAnchor | null;
@@ -164,7 +167,7 @@ export function inboxBodyForAgent(message: {
         ? reviewAnchorBlock({ id: message.id, review_anchor: message.review_anchor })
         : reviewFollowUpLine({ id: message.id }, within)
     : "";
-  const after = [review, inboxViewingLine(message), inboxSentFromLine(message), inboxSketchBlock(message), inboxAttachedLines(message)].filter((part) => part !== "").join("\n\n");
+  const after = [review, inboxDecisionReceiptLine(message), inboxViewingLine(message), inboxSentFromLine(message), inboxSketchBlock(message), inboxAttachedLines(message)].filter((part) => part !== "").join("\n\n");
   // A reply of pasted files alone may have no words.
   let words = !after ? message.body : message.body.trim() ? `${message.body}\n\n${after}` : after;
   if (message.board_request === true && message.thread_id) words = `${words}\n\n${inboxBoardRequestBlock(message.thread_id)}`;

@@ -972,6 +972,13 @@ export interface PlannotatorConfig {
    */
   inboxTailscaleAllow?: string[];
   /**
+   * Who may be asked for a decision in the Inbox: a short name for each
+   * Tailscale login, e.g. { "ada": "ada@example.com" }. An agent names one in
+   * send_message's `decider`, and only a request with that login answers it.
+   * Names a login the Inbox already lets in; it lets nobody in. Config only.
+   */
+  inboxDeciders?: Record<string, string>;
+  /**
    * The address the person opens the Plannotator Inbox at when it is not this
    * computer's localhost (a reverse proxy, a tunnel, another device), e.g.
    * `https://inbox.example.com/`. The base of every link the Inbox hands to
@@ -3276,6 +3283,26 @@ export function resolveInboxTailscaleAllow(config: PlannotatorConfig): string[] 
     const login = entry.trim().toLowerCase();
     if (login === "" || /[\s\u0000-\u001f\u007f]/.test(login) || out.includes(login)) continue;
     out.push(login);
+  }
+  return out;
+}
+
+/**
+ * config.inboxDeciders, normalized: name -> login, both lower-cased. An entry
+ * is dropped when its name is not a short word or its login not one token, and
+ * when its login already has a name: one login decides as one person.
+ */
+export function resolveInboxDeciders(config: PlannotatorConfig): Map<string, string> {
+  const out = new Map<string, string>();
+  const value = config.inboxDeciders;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [rawName, rawLogin] of Object.entries(value)) {
+    if (typeof rawLogin !== "string") continue;
+    const name = rawName.trim().toLowerCase();
+    const login = rawLogin.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || login === "" || /[\s\u0000-\u001f\u007f]/.test(login)) continue;
+    if (out.has(name) || [...out.values()].includes(login)) continue;
+    out.set(name, login);
   }
   return out;
 }

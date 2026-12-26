@@ -32,9 +32,9 @@ import { INBOX_DONE_DESCRIPTION } from "@plannotator/core/inbox-actions";
 import { INBOX_ANSWERED_IN_REPLY_DESCRIPTION } from "@plannotator/shared/inbox/answered-words";
 import { INBOX_NOTE_BLOCK_LINE } from "@plannotator/core/inbox-review";
 import { antigravityConversationOfCall, antigravityPrintRun, checkInboxSubject, INBOX_ANTIGRAVITY_HOST, INBOX_CARD_ACTION_ON, INBOX_MCP_WAKING_HOSTS, INBOX_T3_HOST, inboxTidyMcpLine, isInboxCombineRun, INBOX_NAME_THIS_THREAD_HINT, isInboxAssistantRelay, isInboxNote, INBOX_THREAD_NAME_MAX, type InboxGuideRef, type InboxMessage, type InboxProject, isPersonAuthor } from "@plannotator/core/inbox-types";
-import { INBOX_APPROVAL_FIELD_DESCRIPTION, INBOX_LOOK_DESCRIPTION, INBOX_LOOK_NAME_DESCRIPTION } from "@plannotator/shared/inbox/connection";
+import { INBOX_APPROVAL_FIELD_DESCRIPTION, inboxDeciderFieldDescription, INBOX_DECIDER_ACTION_DESCRIPTION, INBOX_LOOK_DESCRIPTION, INBOX_LOOK_NAME_DESCRIPTION } from "@plannotator/shared/inbox/connection";
 import { INBOX_LOOK_WORDS, readInboxLook } from "@plannotator/core/inbox-looks";
-import { approvalReadLines, approvalRefusal, approvalSendLine, markApproval, withApprovalPath } from "./inbox-attachment-approval";
+import { approvalReadLines, approvalRefusal, approvalSendLine, checkedDecider, markApproval, withApprovalPath } from "./inbox-attachment-approval";
 import { inboxBodyWithStyle, INBOX_BODY_GUIDE, INBOX_BRO_LINE, INBOX_WRITING_STYLE_META_KEY, inboxStopNoticeReply, INBOX_ATTACHMENTS_PICTURES_LINE, INBOX_ATTACHMENTS_PROTOTYPE_CLAUSE, INBOX_PEEK_META_KEY, INBOX_REPLY_TO_CHECK, INBOX_THREAD_NEW_ISSUE_RULE, INBOX_MOVED_TO_FIELD_DESCRIPTION, INBOX_MOVED_TO_RULE, INBOX_WAKES_META_KEY, INBOX_SUBAGENT_META_KEY, INBOX_WORKING_FOLDER_META_KEY, INBOX_OFF_TOOL_TEXT, inboxOffRefuses, type InboxAgentWords } from "@plannotator/shared/inbox/connection";
 import { inboxSectionOf } from "@plannotator/shared/inbox/list";
 import { inboxMcpInstructions, inboxMcpTierOf, type InboxMcpClient, type InboxMcpReminder } from "./inbox-mcp-instructions";
@@ -302,6 +302,8 @@ export interface InboxMcpContext extends InboxSnoozeMcpContext, InboxRenameMcpCo
    * file rules, a blob of the bytes): `base` resolves relative paths. Absent:
    * attachments are refused.
    */
+  /** The names `decider` takes (config.json `inboxDeciders`). */
+  deciders?: () => readonly string[];
   recordAttachments?: (paths: readonly string[], project: InboxProject, base: string) => Promise<InboxAttachment[]>;
   /** A thread's PRs and a file's text at one as kept in memory, for `links_not_found` (never a forge read at send). Absent: no PR is asked. */
   linkPulls?: InboxSendLinkPulls;
@@ -695,6 +697,10 @@ export type AgentSendInput = {
   attachments?: string[];
   /** send_message only: one file the person approves (added to `attachments` when missing; inbox-attachment-approval.ts). */
   approval?: string;
+  /** send_message only, with `approval`: the one person who decides (config.json `inboxDeciders`). */
+  decider?: unknown;
+  /** With `decider`: the one action a GO allows. */
+  action?: unknown;
   /**
    * Not a tool field: the folder the agent works in now, from its connection
    * (`callerWorkingFolder`). Relative attachments and the body's relative
@@ -1039,6 +1045,7 @@ export async function sendAgentMessage(
   const base = here && isAbsolute(here) ? here : project.root;
   // The one file the person approves (`approval`): in the list, added at its end when the agent did not name it there.
   const gated = withApprovalPath(input.attachments, input.approval, base);
+  const decider = first ? null : checkedDecider(input, context.deciders?.() ?? []);
   // Pictures sent as bytes in this send (a cloud agent's, inbox-cloud-pictures.ts): each shows in the body, not again below it.
   const uploaded = !first && context.inlineImageFiles?.length ? inboxSendUploadPictures(input.body, context.inlineImageFiles, gated.attachments) : null;
   const attachmentInput = uploaded ? uploaded.attachments : gated.attachments;
@@ -1048,7 +1055,7 @@ export async function sendAgentMessage(
     if (!context.recordAttachments) throw new InboxError("validation_error", "attachments: not taken by this Inbox.");
     try {
       const gateAt = gated.index === null || !uploaded ? gated.index : attachmentInput.indexOf(gated.attachments![gated.index]!);
-      attachments = markApproval(await context.recordAttachments(attachmentInput, project, base), gateAt !== null && gateAt >= 0 ? gateAt : null);
+      attachments = markApproval(await context.recordAttachments(attachmentInput, project, base), gateAt !== null && gateAt >= 0 ? gateAt : null, decider);
     } catch (error) {
       throw approvalRefusal(error, gated.index, gated.index !== null && gated.index >= (input.attachments?.length ?? 0));
     }
@@ -1532,6 +1539,8 @@ export function createInboxMcpServer(context: InboxMcpContext): McpServer {
             ),
           // One file the person approves (inbox-attachment-approval.ts): added to attachments when missing.
           approval: z.string().optional().describe(INBOX_APPROVAL_FIELD_DESCRIPTION),
+          // Only where the Inbox has named people: an agent elsewhere never sees the field.
+          ...(context.deciders?.().length ? { decider: z.string().optional().describe(inboxDeciderFieldDescription(context.deciders())), action: z.string().optional().describe(INBOX_DECIDER_ACTION_DESCRIPTION) } : {}),
           ...ARTIFACT_MARK_FIELDS,
           // Review (inbox-looks.ts): the pictures are what the person gets.
           ...(context.looksOn?.() ? { look: z.enum(INBOX_LOOK_WORDS).optional().describe(INBOX_LOOK_DESCRIPTION), look_name: z.string().optional().describe(INBOX_LOOK_NAME_DESCRIPTION) } : {}),

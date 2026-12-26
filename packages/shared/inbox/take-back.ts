@@ -17,6 +17,8 @@ export function inboxTakeBackRefusal(message: InboxMessage, facts: { comments: b
   // A saved reply's Resume not taken yet (starting, or failed) leaves it the saved reply it was: it can be taken back.
   if (message.launch && !inboxSavedResume(message.launch)) return "The first message of a session started from the Inbox can't be taken back.";
   // A plan's Start or Send back (`plan_result`) is not taken back: Start already wrote the agent's checklist.
+  // A named person's decision is a record others act on: anyone let in could undo it here, and a withdrawn GO would stand again.
+  if (message.attachment_verdict?.by) return "A decision stays on record. Its decider takes a GO back on the file.";
   if (message.handoff || message.review_verdict || message.plan_result || message.guide || facts.comments) return "Only a message of words and files can be taken back.";
   if (message.id === message.thread_id && !facts.loneRoot) return "Take back the later messages of this thread first.";
   return null;

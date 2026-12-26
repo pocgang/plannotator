@@ -156,6 +156,7 @@ import {
   inboxDecisionModeOn,
   inboxCanvasOn,
   loadConfig,
+  resolveInboxDeciders,
   saveCookieHost,
   parseExperimentalEnv,
   resolveExperimental,
@@ -334,6 +335,7 @@ import { createInboxProjectRoots, folderHoldsOtherWork, guessableProjects, isHom
 import { handleCustomThemesScript, handleFavicon } from "./shared-handlers";
 import { isRegisteredThemeId, pageWithCustomThemes } from "@plannotator/shared/theme-files";
 import { createInboxAttachmentRoutes } from "./inbox-attachments";
+import { createInboxDecisionReceipts, INBOX_DECISION_WEBHOOK_ENV, inboxDecisionWebhook } from "./inbox-decision-receipts";
 import { checkedAttachmentVerdict, INBOX_APPROVAL_WINDOW_ONLY_TEXT } from "./inbox-attachment-approval";
 import { createInboxLiveSites, type InboxLiveBridgeSources, type InboxLiveSites } from "./inbox-live";
 import type { WebFraming } from "./inbox-web-prototypes";
@@ -850,6 +852,8 @@ export interface InboxServerOptions {
   dataCheckMs?: number;
   /** How long a streamed attachment answer may go unread before its file handle closes (inbox-byte-range.ts). Default `STREAM_IDLE_CLOSE_MS`; tests shorten it. */
   streamIdleMs?: number;
+  /** The waits between tries of a decision receipt the channel did not take. Tests shorten them. */
+  decisionReceiptRetryMs?: readonly number[];
   /**
    * Called after the window's Restart (the "A new version is ready" line),
    * once this server has stopped listening: the caller starts the binary on
@@ -1300,6 +1304,7 @@ const ERROR_STATUS: Record<string, number> = {
   attachment_in_trash: 409,
   attachment_changed_type: 409,
   attachment_version_changed: 409,
+  decision_not_yours: 403,
   attachment_not_text: 415,
   attachment_not_image: 415,
   attachment_not_video: 415,
@@ -1661,6 +1666,16 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   // The tailnet's requests this computer opened itself (a browser here on the tailnet address: inbox-tailscale.ts
   // `ownNode`). Still the tailnet for every guard but the ones that act on this computer's screen (`screenVia`).
   const fromOwnTailnetNode = new WeakSet<Request>();
+  /** The Tailscale login a request came with, checked at the tailnet listener. A request through any other door has none. */
+  const tailnetLogin = new WeakMap<Request, string>();
+  const deciders = () => resolveInboxDeciders(loadConfig({ quiet: true }));
+  /** Who a request is, by config.json `inboxDeciders`: never from its body. */
+  const decidedByOf = (req: Request): string | null => {
+    const login = tailnetLogin.get(req);
+    if (!login) return null;
+    for (const [name, known] of deciders()) if (known === login) return name;
+    return null;
+  };
   /** This computer's own window (Show in Rex's `here`): its loopback port, or its tailnet address opened here; never the door. */
   const thisComputersWindow = (req: Request, via: RequestVia): boolean => !fromDeviceDoor.has(req) && (via === "local" || fromOwnTailnetNode.has(req));
   /** For the routes that act on this computer's screen (Open in, Finder, Terminal, sign-in's browser): a window here on the tailnet address counts as here. */
@@ -2674,6 +2689,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     baseUrl: agentBaseUrl,
     resolveProject,
     projectRootOf: (path) => projectRoots.resolve(path),
+    deciders: () => [...deciders().keys()],
     recordAttachments: (paths, project, base) =>
       recordInboxAttachments(store.dir, paths, { base, at: new Date().toISOString() }),
     linkPulls: sendLinkPulls,
@@ -13121,7 +13137,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
                       })()
                   : {}),
                 // A verdict on a file the agent asked to approve (checked above): any Inbox, any capability.
-                ...(body.attachment_verdict !== undefined && body.attachment_verdict !== null ? { attachment_verdict: body.attachment_verdict } : {}),
+                ...(body.attachment_verdict !== undefined && body.attachment_verdict !== null ? { attachment_verdict: body.attachment_verdict, decided_by: decidedByOf(req) } : {}),
                 // The questions the person chose to skip ("Skip them"): only these. The old
                 // `skip_unanswered` flag is ignored (approval "inbox-explicit-skip", 2026-10-21).
                 skip: body.skip,
@@ -13153,6 +13169,18 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
             }
             // A /create-routine Send's grant, before its session (a new one too) can read the reply.
             if (!result.replayed) noteSend(req, body, result.reply);
+            // A decision by a named person: its receipt goes to the channel (inbox-decision-receipts.ts).
+            if (!result.replayed && result.reply.attachment_verdict?.by) {
+              const asked = store.message(messageId);
+              const agent = asked?.author.kind === "agent" ? asked.author : null;
+              decisionReceipts.decided({
+                id: result.reply.id,
+                file: asked?.attachments?.find((file) => file.id === result.reply.attachment_verdict!.attachment_id)?.name ?? "a file",
+                asked_by: agent?.name ?? (agent?.host ? (INBOX_HOST_NAMES[agent.host] ?? agent.host) : "an agent"),
+                verdict: result.reply.attachment_verdict,
+                at: result.reply.created_at,
+              });
+            }
             if (ship?.instructs && !result.replayed) shipIt.began(result.reply, store.message(answersId) ?? result.reply);
             // Written: the new session starts before anything else this Send tidies, so nothing after can leave it unstarted.
             replyLaunch.settle(launching, { message: result.reply, replayed: result.replayed });
@@ -13443,6 +13471,13 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   // tailnet listener's dispatch, and on the door's own listeners (inbox-devices.ts `doorOnly`).
   const loopbackFetch = async (req: Request): Promise<Response> => encodeInboxResponse(req, await fetch(req));
 
+  const decisionReceipts = createInboxDecisionReceipts({
+    inboxDir: store.dir,
+    webhook: inboxDecisionWebhook(process.env[INBOX_DECISION_WEBHOOK_ENV]),
+    note: (event, data) => debugLog?.note(event, data),
+    ...(options.decisionReceiptRetryMs ? { retryMs: options.decisionReceiptRetryMs } : {}),
+  });
+
   attachmentRoutes = createInboxAttachmentRoutes({
     store,
     serverSession,
@@ -13450,6 +13485,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     readBody,
     streamIdleMs: options.streamIdleMs,
     scheduleImageCapture: imageCapture.schedule,
+    viewerOf: decidedByOf,
     artifactMarksOf: (threadId: string) => artifactMarkBook.threadMarks(threadId, Date.now()),
     removedFile: (threadId: string, attachmentId: string) => artifactMarkBook.removedFile(threadId, attachmentId),
     // A deleted thread or project ends its own start, as archiving does.
@@ -13490,6 +13526,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     registry: () => registry,
     dispatch: async (req, from) => {
       if (from?.ownNode) fromOwnTailnetNode.add(req);
+      if (from) tailnetLogin.set(req, from.login);
       return markPlannotatorResponse(await encodeInboxResponse(req, await served(req, "tailnet")));
     },
     tailscale: options.tailscale,
@@ -13507,6 +13544,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     },
   });
   tailscale.start();
+  decisionReceipts.resume();
   cfAccess = createInboxCfAccess({
     dataDir,
     registry: () => registry,
@@ -13787,6 +13825,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     acted.flush();
     clearInterval(dataCheck);
     clearInterval(threadSweep);
+    decisionReceipts.stop();
     indexSaves.stop();
     windows.stop();
     liveSites.stop();

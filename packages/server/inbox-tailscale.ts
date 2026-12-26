@@ -173,7 +173,7 @@ export interface InboxTailscaleContext {
    * The window's handler, for a request that passed the tailnet checks. `ownNode`: opened by this computer itself
    * on its tailnet address (`fromOwnTailnetNode`), so it is this computer's own window, not another computer's.
    */
-  dispatch: (req: Request, from?: { ownNode: boolean }) => Promise<Response>;
+  dispatch: (req: Request, from?: { ownNode: boolean; login: string }) => Promise<Response>;
   /** Tests: a scripted `tailscale`. Default: the CLI, as a child process on the request paths (never blocking the Inbox). */
   tailscale?: TailscaleRunner;
   /** `plannotator inbox --tailscale`: on for this run unless PLANNOTATOR_INBOX_TAILSCALE turns it off. */
@@ -386,7 +386,7 @@ export function createInboxTailscale(context: InboxTailscaleContext) {
     if (!tailnetFetchSiteAllowed(req.method, path, req.headers)) {
       return refusal(path, 403, "cross_site", "Requests from other sites are not accepted.");
     }
-    return context.dispatch(req, { ownNode: fromOwnTailnetNode(req.headers, state.self) });
+    return context.dispatch(req, { ownNode: fromOwnTailnetNode(req.headers, state.self), login: identity.login });
   };
 
   const openListener = (): number => {
