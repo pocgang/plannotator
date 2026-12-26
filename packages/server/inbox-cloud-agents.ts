@@ -150,6 +150,8 @@ export function createInboxCloudAgents(options: {
   relayUp?: () => boolean | null;
   /** Where a paired agent's MCP answers: null while the Inbox is not on the tailnet, undefined while that way is off. */
   mcpUrl?: () => string | null | undefined;
+  /** The public MCP address, with a one-time sign-in code for this agent device; null while there is none. */
+  publicMcp?: () => { url: string; connectCode: (deviceId: string) => string } | null;
 }) {
   const { store, dataDir } = options;
   const now = options.now ?? (() => new Date());
@@ -229,7 +231,8 @@ export function createInboxCloudAgents(options: {
 
   /** Where the agent about to be paired connects by MCP; undefined: through the relay. Refused before anything is made. */
   const mcpAddress = (): string | undefined => {
-    const url = options.mcpUrl?.();
+    const tailnet = options.mcpUrl?.();
+    const url = tailnet ?? options.publicMcp?.()?.url ?? tailnet;
     if (url === null) throw new CloudAgentError("not_on_tailnet", "Turn on Tailscale in Settings → Remote devices first: agents connect over your tailnet.");
     return url;
   };
@@ -238,7 +241,11 @@ export function createInboxCloudAgents(options: {
     const devices = options.devices?.() ?? null;
     const minted = devices?.mint(name) ?? null;
     if (!minted || !devices) return { relay: false, setup: null, pairing: null };
-    if (mcpUrl) return { device_id: minted.device.id, relay: false, mcp: true, setup: inboxCloudMcpSetup(mcpUrl, minted.token), pairing: null };
+    if (mcpUrl) {
+      const open = options.publicMcp?.();
+      const setup = inboxCloudMcpSetup(mcpUrl, minted.token, open ? { url: open.url, code: open.connectCode(minted.device.id) } : undefined);
+      return { device_id: minted.device.id, relay: false, mcp: true, setup, pairing: null };
+    }
     const relay = await devices.relay(minted.device).catch(() => null);
     const pairing = encodeInboxAgentPairing({ device_id: minted.device.id, token: minted.token, secret: minted.secret, ...(relay ? { relay } : {}) });
     return { device_id: minted.device.id, relay: relay !== null, setup: relay ? inboxCloudSetup(preset, pairing, inboxCloudRelayHost(relay.url)) : null, pairing };
