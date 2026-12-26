@@ -182,7 +182,7 @@ export function createInboxAgentOauth(options: {
     const hidden = FIELDS.flatMap((field) => (asked.get(field) === null ? [] : [`<input type="hidden" name="${field}" value="${escapeHtml(asked.get(field)!)}">`])).join("");
     const to = new URL(redirect);
     return page(
-      `<h1>Connect an agent to this Inbox</h1><p><b>${escapeHtml(client.name || "An app")}</b> asks to connect. You will be sent to <b>${escapeHtml(to.host)}</b>.</p><p>It will read and write in the Inbox under the agent's own name. It can never give a GO.</p><form method="post" action="/oauth/authorize">${hidden}<label for="c">One-time code</label><input id="c" name="connect_code" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>${given === null ? "" : '<p class="e" role="alert">That code is wrong, used or older than 15 minutes.</p>'}<button>Connect</button></form><p>The code is in the Inbox under Settings, Cloud agents. If you did not start this, close the page.</p>`,
+      `<h1>Connect an agent to this Inbox</h1><p><b>${escapeHtml(client.name || "An app")}</b> asks to connect. You will be sent to <b>${escapeHtml(to.host)}</b>.</p><p>It will read and write only in the agent's own threads, under the agent's name. It can never give a GO.</p><form method="post" action="/oauth/authorize">${hidden}<label for="c">One-time code</label><input id="c" name="connect_code" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>${given === null ? "" : '<p class="e" role="alert">That code is wrong, used or older than 15 minutes.</p>'}<button>Connect</button></form><p>The code is in the Inbox under Settings, Cloud agents. If you did not start this, close the page.</p>`,
       given === null ? 200 : 403,
       to.origin,
     );

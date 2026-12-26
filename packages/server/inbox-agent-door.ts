@@ -12,6 +12,7 @@ import { inboxUploadAttachments, readInboxUpload, receiveInboxUpload, removeInbo
 import { inboxAgentFetchAction, inboxAgentFetchFields } from "./inbox-agent-files";
 import { INBOX_AGENT_FETCH_FILE } from "@plannotator/shared/inbox/agent-pairing";
 import { bytesOfBase64, createInboxAgentPieces, inboxAgentPieceAction } from "./inbox-agent-pieces";
+import { createInboxAgentOwn } from "./inbox-agent-own";
 import { inboxAgentRouteAction } from "./inbox-agent-routes";
 import { hasCloudWake, type InboxCloudAgent, type InboxCloudAgents } from "./inbox-cloud-agents";
 import type { InboxSendUpload } from "./inbox-cloud-pictures";
@@ -162,6 +163,7 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     }
     return false;
   };
+  const own = createInboxAgentOwn(store, inScope);
 
   /**
    * The context of one call: a local agent's (`context.mcp`), the same checks, plus what only the pairing has. It works
@@ -444,18 +446,35 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     return serve(found.devices, found.device, request, null);
   };
 
+<<<<<<< HEAD
   /** A paired agent's tools and calls, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
   const paired = (req: Request, signedIn: string | null = null): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
     const known = signedIn === null ? null : context.devices();
     const own = known?.byId(signedIn!) ?? null;
     const found = known && own ? { devices: known, device: own } : deviceOf(req);
+=======
+  /** A paired agent's tools and calls in its own threads, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
+  const paired = (req: Request): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
+    const found = deviceOf(req);
+>>>>>>> feat/agent-mcp-over-tailnet
     if (found instanceof Response) return found;
     const { devices, device } = found;
     const agent = agents.byDevice(device.id);
     if (device.revoked_at !== null || !agent) return refuse(401, "device_revoked", "This cloud agent was removed from the Inbox. Pair it again.");
     return {
-      tools: () => toolsFor(agent),
+      tools: async () => own.tools(await toolsFor(agent)),
       call: async (tool, args) => {
+        try {
+          const answered = agent.started ? null : own.answer(agent, tool, args);
+          if (answered) {
+            devices.touch(device.id);
+            agents.seen(device.id);
+            return answered;
+          }
+        } catch (error) {
+          if (error instanceof InboxError) return fail(error.code, error.message);
+          throw error;
+        }
         const answer = (await (await serve(devices, device, { tool, arguments: args }, null)).json()) as { result?: ToolResult; code?: string; error?: string };
         return answer.result ?? fail(answer.code ?? "internal_error", answer.error ?? "The Inbox gave no answer.");
       },
