@@ -37,9 +37,9 @@
  * The phone registers its own APNs token at the relay with its relay secret
  * (exchange 7.29); the Inbox never sees it.
  *
- * The relay is `https://relay.plannotator.ai` unless `PLANNOTATOR_RELAY_URL`
- * names another (a local relay in a proof). A mailbox, once made,
- * stays at the URL relay.json names.
+ * This fork has no relay unless `PLANNOTATOR_RELAY_URL` names one: agents connect
+ * by MCP (inbox-agent-mcp.ts). A mailbox made at another relay earlier is not
+ * called while none is named.
  */
 
 import { isAgentAuthor } from "@plannotator/core/inbox-types";
@@ -64,7 +64,8 @@ export const RELAY_ACCOUNT_HEADER = "X-Plannotator-Account";
 
 export { apnsBody } from "./inbox-relay-push";
 
-export const DEFAULT_RELAY_URL = "https://relay.plannotator.ai";
+/** No relay: a closed loopback port, so it is unreachable and nothing leaves the computer. */
+const RELAY_OFF_URL = "http://127.0.0.1:1";
 export const INBOX_RELAY_FILE = "relay.json";
 
 /** How long one call to the relay may take: a pairing waits on it before answering. */
@@ -196,17 +197,16 @@ export interface InboxRelayFile {
 
 export function relayUrl(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.PLANNOTATOR_RELAY_URL?.trim();
-  // `off` (set by the managed settings): a closed loopback port, so the relay is unreachable and nothing leaves the computer.
-  if (raw?.toLowerCase() === "off") return "http://127.0.0.1:1";
-  return (raw || DEFAULT_RELAY_URL).replace(/\/+$/, "");
+  if (!raw || raw.toLowerCase() === "off") return RELAY_OFF_URL;
+  return raw.replace(/\/+$/, "");
 }
 
 export function readRelayFile(dataDir: string): InboxRelayFile | null {
   try {
     const value = JSON.parse(readFileSync(join(inboxDir(dataDir), INBOX_RELAY_FILE), "utf8")) as InboxRelayFile;
     if (!(value?.v === 1 && typeof value.url === "string" && typeof value.mailbox_id === "string" && typeof value.secret === "string")) return null;
-    // Managed settings: a mailbox made at another relay earlier is not called; the managed relay (or none) is.
-    return managedOffline() ? { ...value, url: relayUrl() } : value;
+    // No relay named here, or managed settings: a mailbox made at another relay earlier is not called.
+    return managedOffline() || !process.env.PLANNOTATOR_RELAY_URL?.trim() ? { ...value, url: relayUrl() } : value;
   } catch {
     return null;
   }

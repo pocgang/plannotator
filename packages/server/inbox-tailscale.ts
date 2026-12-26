@@ -57,6 +57,7 @@
  * the next start, as the window's is.
  */
 
+import { INBOX_AGENT_MCP_PATH } from "./inbox-agent-mcp";
 import {
   loadConfig,
   parseInboxTailscaleEnv,
@@ -174,6 +175,8 @@ export interface InboxTailscaleContext {
    * on its tailnet address (`fromOwnTailnetNode`), so it is this computer's own window, not another computer's.
    */
   dispatch: (req: Request, from?: { ownNode: boolean; login: string }) => Promise<Response>;
+  /** Whether paired agents reach their MCP over the tailnet (config.json `inboxAgentMcp`), read per request. */
+  agentMcp?: () => boolean;
   /** Tests: a scripted `tailscale`. Default: the CLI, as a child process on the request paths (never blocking the Inbox). */
   tailscale?: TailscaleRunner;
   /** `plannotator inbox --tailscale`: on for this run unless PLANNOTATOR_INBOX_TAILSCALE turns it off. */
@@ -382,6 +385,9 @@ export function createInboxTailscale(context: InboxTailscaleContext) {
       return refusal(path, 403, "forbidden_host", "This address answers only its tailnet name.");
     }
     const identity = checkTailnetIdentity(req.headers, state.allowed);
+    // A paired agent's MCP (inbox-agent-mcp.ts): its token is checked there. It is handed on with no login, whoever's
+    // computer it runs on, so it never counts as a person.
+    if (path === INBOX_AGENT_MCP_PATH && context.agentMcp?.() && (identity.ok || identity.code !== "tailnet_funnel_refused")) return context.dispatch(req);
     if (!identity.ok) return refuseIdentity(path, identity);
     if (!tailnetFetchSiteAllowed(req.method, path, req.headers)) {
       return refusal(path, 403, "cross_site", "Requests from other sites are not accepted.");

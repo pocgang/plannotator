@@ -7,6 +7,7 @@ import {
   inboxCloudPresetRole,
   inboxCloudPresetWakes,
   inboxCloudRelayHost,
+  inboxCloudMcpSetup,
   inboxCloudSetup,
   inboxCloudStatusWords,
   inboxCloudTestBody,
@@ -45,6 +46,8 @@ export interface InboxCloudAgent {
   /** Its device (inbox/devices.jsonl, platform `agent`): the agent door's token hash and secret live there. */
   device_id?: string;
   relay?: boolean;
+  /** Connects by MCP over the tailnet (inbox-agent-mcp.ts), not through a relay. */
+  mcp?: true;
   connected_at?: string | null;
   /**
    * Started by the person's own start command for one thread (inbox-own-start.ts): its pairing reaches that thread only
@@ -145,6 +148,10 @@ export function createInboxCloudAgents(options: {
     seenAt?: (id: string) => string | null;
   } | null;
   relayUp?: () => boolean | null;
+  /** Where a paired agent's MCP answers: null while the Inbox is not on the tailnet, undefined while that way is off. */
+  mcpUrl?: () => string | null | undefined;
+  /** The public MCP address, with a one-time sign-in code for this agent device; null while there is none. */
+  publicMcp?: () => { url: string; connectCode: (deviceId: string) => string } | null;
 }) {
   const { store, dataDir } = options;
   const now = options.now ?? (() => new Date());
@@ -167,7 +174,7 @@ export function createInboxCloudAgents(options: {
     const lastSeen = connected && seen && seen > connected ? seen : connected;
     if (agent.relay && options.relayUp?.() === false) return { state: "relay_down", last_seen_at: lastSeen };
     if (connected) return { state: "connected", last_seen_at: lastSeen };
-    if (!agent.relay) return { state: "no_relay", last_seen_at: null };
+    if (!agent.relay && !agent.mcp) return { state: "no_relay", last_seen_at: null };
     return { state: "waiting", last_seen_at: null };
   };
 
@@ -222,10 +229,23 @@ export function createInboxCloudAgents(options: {
     return { url: url.href, key };
   };
 
-  const mintPairing = async (name: string, preset: InboxCloudPreset): Promise<{ device_id?: string; relay: boolean; setup: InboxCloudSetup | null; pairing: string | null }> => {
+  /** Where the agent about to be paired connects by MCP; undefined: through the relay. Refused before anything is made. */
+  const mcpAddress = (): string | undefined => {
+    const tailnet = options.mcpUrl?.();
+    const url = tailnet ?? options.publicMcp?.()?.url ?? tailnet;
+    if (url === null) throw new CloudAgentError("not_on_tailnet", "Turn on Tailscale in Settings → Remote devices first: agents connect over your tailnet.");
+    return url;
+  };
+
+  const mintPairing = async (name: string, preset: InboxCloudPreset, mcpUrl?: string): Promise<{ device_id?: string; relay: boolean; mcp?: true; setup: InboxCloudSetup | null; pairing: string | null }> => {
     const devices = options.devices?.() ?? null;
     const minted = devices?.mint(name) ?? null;
     if (!minted || !devices) return { relay: false, setup: null, pairing: null };
+    if (mcpUrl) {
+      const open = options.publicMcp?.();
+      const setup = inboxCloudMcpSetup(mcpUrl, minted.token, open ? { url: open.url, code: open.connectCode(minted.device.id) } : undefined);
+      return { device_id: minted.device.id, relay: false, mcp: true, setup, pairing: null };
+    }
     const relay = await devices.relay(minted.device).catch(() => null);
     const pairing = encodeInboxAgentPairing({ device_id: minted.device.id, token: minted.token, secret: minted.secret, ...(relay ? { relay } : {}) });
     return { device_id: minted.device.id, relay: relay !== null, setup: relay ? inboxCloudSetup(preset, pairing, inboxCloudRelayHost(relay.url)) : null, pairing };
@@ -239,7 +259,7 @@ export function createInboxCloudAgents(options: {
     if (!inboxCloudPresetWakes(preset) && (body.url != null || body.key != null)) refuseWake(preset);
     const webhook = webhookOf(preset, body, false);
     const at = now().toISOString();
-    const minted = await mintPairing(name, preset);
+    const minted = await mintPairing(name, preset, mcpAddress());
     const agent: InboxCloudAgent = {
       session: `cloud.${randomBytes(6).toString("hex")}`,
       name,
@@ -252,6 +272,7 @@ export function createInboxCloudAgents(options: {
       key_rejected_at: null,
       ...(minted.device_id ? { device_id: minted.device_id } : {}),
       relay: minted.relay,
+      ...(minted.mcp ? { mcp: minted.mcp } : {}),
       connected_at: null,
       ...(inboxCloudPresetRole(preset) ? { role: inboxCloudPresetRole(preset)! } : {}),
     };
@@ -290,10 +311,11 @@ export function createInboxCloudAgents(options: {
 
   const repair = async (session: string): Promise<{ agent: InboxCloudAgent; pairing: string | null; setup: InboxCloudSetup | null }> => {
     const agent = find(session);
+    const mcpUrl = mcpAddress();
     if (agent.device_id) options.devices?.()?.revoke(agent.device_id);
-    const minted = await mintPairing(agent.name, agent.preset);
-    const { device_id: _old, ...rest } = agent;
-    const next: InboxCloudAgent = { ...rest, ...(minted.device_id ? { device_id: minted.device_id } : {}), relay: minted.relay, connected_at: null };
+    const minted = await mintPairing(agent.name, agent.preset, mcpUrl);
+    const { device_id: _old, mcp: _way, ...rest } = agent;
+    const next: InboxCloudAgent = { ...rest, ...(minted.device_id ? { device_id: minted.device_id } : {}), relay: minted.relay, ...(minted.mcp ? { mcp: minted.mcp } : {}), connected_at: null };
     save(agents.map((candidate) => (candidate.session === session ? next : candidate)));
     return { agent: next, pairing: minted.pairing, setup: minted.setup };
   };

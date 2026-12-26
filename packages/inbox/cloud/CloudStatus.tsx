@@ -11,7 +11,7 @@ export function CloudStatus({ agent }: { agent: InboxCloudAgentView }) {
         ? `Waiting for ${agent.name} to connect…`
         : state === 'relay_down'
           ? `This computer cannot reach the relay, so ${agent.name} cannot reach it. Check that this computer is online.`
-          : 'Not connected: this computer could not reach the relay. Once it is online, make a new pairing.';
+          : 'Not connected: it has no way in yet. Make a new pairing.';
   return (
     <span className={`ib-cl-link-line ib-cl-${state}`} role="status" data-cloud-status={state}>
       <span className="ib-cl-dot" aria-hidden="true" />
