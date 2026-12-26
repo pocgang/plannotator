@@ -972,6 +972,28 @@ export interface PlannotatorConfig {
    */
   inboxTailscaleAllow?: string[];
   /**
+   * Who may be asked for a decision in the Inbox: a short name for each
+   * Tailscale login, e.g. { "ada": "ada@example.com" }. An agent names one in
+   * send_message's `decider`, and only a request with that login answers it.
+   * Names a login the Inbox already lets in; it lets nobody in. Config only.
+   */
+  inboxDeciders?: Record<string, string>;
+  /**
+   * Paired agents on other computers connect by MCP, over the tailnet, each
+   * with its own token (packages/server/inbox-agent-mcp.ts). Default: off.
+   * PLANNOTATOR_INBOX_AGENT_MCP overrides it either way. Config only.
+   */
+  inboxAgentMcp?: boolean;
+  /**
+   * The public https address (origin only) of the paired agents' MCP, for
+   * agents outside the tailnet (packages/server/inbox-agent-public.ts).
+   * Default: none, nothing listens. PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_URL
+   * overrides it. Config only; read at start.
+   */
+  inboxAgentMcpPublicUrl?: string;
+  /** The loopback port that address is forwarded to. Default 19480; PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_PORT overrides it. */
+  inboxAgentMcpPublicPort?: number;
+  /**
    * The address the person opens the Plannotator Inbox at when it is not this
    * computer's localhost (a reverse proxy, a tunnel, another device), e.g.
    * `https://inbox.example.com/`. The base of every link the Inbox hands to
@@ -3011,6 +3033,27 @@ export function resolveInboxPhones(
   return coerceConfigBoolean(config.inboxPhones, false);
 }
 
+/** Whether paired agents reach the Inbox's MCP over the tailnet: PLANNOTATOR_INBOX_AGENT_MCP, else config.json `inboxAgentMcp`. */
+export function resolveInboxAgentMcp(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.PLANNOTATOR_INBOX_AGENT_MCP?.trim().toLowerCase();
+  if (v === "1" || v === "true" || v === "on") return true;
+  if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
+  return coerceConfigBoolean(config.inboxAgentMcp, false);
+}
+
+/** The public address of the paired agents' MCP and the loopback port behind it, or null: none, or not an https origin (said once on stderr). */
+export function resolveInboxAgentMcpPublic(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): { url: string; port: number } | null {
+  const raw = (env.PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_URL ?? config.inboxAgentMcpPublicUrl ?? "").toString().trim();
+  if (raw === "" || raw === "off") return null;
+  const url = URL.canParse(raw) ? new URL(raw) : null;
+  const port = Number(env.PLANNOTATOR_INBOX_AGENT_MCP_PUBLIC_PORT ?? config.inboxAgentMcpPublicPort ?? 19480);
+  if (!url || url.protocol !== "https:" || url.href !== `${url.origin}/` || !Number.isInteger(port) || port < 0 || port > 65535) {
+    process.stderr.write("[plannotator] Warning: inboxAgentMcpPublicUrl must be an https address with no path, and its port a number. Agents get no public address.\n");
+    return null;
+  }
+  return { url: url.origin, port };
+}
+
 const warnedInvalidInboxPublicUrls = new Set<string>();
 
 /**
@@ -3276,6 +3319,26 @@ export function resolveInboxTailscaleAllow(config: PlannotatorConfig): string[] 
     const login = entry.trim().toLowerCase();
     if (login === "" || /[\s\u0000-\u001f\u007f]/.test(login) || out.includes(login)) continue;
     out.push(login);
+  }
+  return out;
+}
+
+/**
+ * config.inboxDeciders, normalized: name -> login, both lower-cased. An entry
+ * is dropped when its name is not a short word or its login not one token, and
+ * when its login already has a name: one login decides as one person.
+ */
+export function resolveInboxDeciders(config: PlannotatorConfig): Map<string, string> {
+  const out = new Map<string, string>();
+  const value = config.inboxDeciders;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [rawName, rawLogin] of Object.entries(value)) {
+    if (typeof rawLogin !== "string") continue;
+    const name = rawName.trim().toLowerCase();
+    const login = rawLogin.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || login === "" || /[\s\u0000-\u001f\u007f]/.test(login)) continue;
+    if (out.has(name) || [...out.values()].includes(login)) continue;
+    out.set(name, login);
   }
   return out;
 }

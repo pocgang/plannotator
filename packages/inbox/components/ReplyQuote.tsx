@@ -17,7 +17,7 @@ import { Tip } from './Tip';
 
 /** The author as the line names it; in a thread with more than one agent, as the thread does (thread/authorNames.tsx). */
 function whoOf(message: InboxMessageWire): string {
-  return message.author.kind === 'agent' ? messageAuthorName(message) : inboxAuthorShownName(message.author);
+  return message.author.kind === 'agent' ? messageAuthorName(message) : (message.attachment_verdict?.by ?? inboxAuthorShownName(message.author));
 }
 
 /**

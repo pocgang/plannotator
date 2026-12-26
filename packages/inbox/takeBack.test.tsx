@@ -280,3 +280,11 @@ test.skipIf(!hasDom)('a refused Take back keeps the words typed in the reply box
   expect(el.querySelector('[data-take-back-line]')?.textContent).toBe('Only a message of words and files can be taken back.');
   expect((el.querySelector('textarea:not([data-question-other])') as HTMLTextAreaElement).value).toBe('One more thing.');
 });
+
+test('a named decision is not offered Take back; an unnamed verdict still is', async () => {
+  const { takeBackOffered } = await import('./takeBack');
+  const verdict = { attachment_id: 'att_1', sha256: 'a'.repeat(64), verdict: 'approved' as const, comments: 0 };
+  const replyWith = (more: object) => takeBackOffered(thread({ reply: { attachment_verdict: { ...verdict, ...more } } }).messages[1]!, false);
+  expect(replyWith({})).toBe(true);
+  expect(replyWith({ by: 'ada', action: 'merge pull request 12' })).toBe(false);
+});

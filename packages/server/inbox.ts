@@ -156,6 +156,9 @@ import {
   inboxDecisionModeOn,
   inboxCanvasOn,
   loadConfig,
+  resolveInboxAgentMcp,
+  resolveInboxAgentMcpPublic,
+  resolveInboxDeciders,
   saveCookieHost,
   parseExperimentalEnv,
   resolveExperimental,
@@ -334,6 +337,7 @@ import { createInboxProjectRoots, folderHoldsOtherWork, guessableProjects, isHom
 import { handleCustomThemesScript, handleFavicon } from "./shared-handlers";
 import { isRegisteredThemeId, pageWithCustomThemes } from "@plannotator/shared/theme-files";
 import { createInboxAttachmentRoutes } from "./inbox-attachments";
+import { createInboxDecisionReceipts, INBOX_DECISION_WEBHOOK_ENV, inboxDecisionWebhook } from "./inbox-decision-receipts";
 import { checkedAttachmentVerdict, INBOX_APPROVAL_WINDOW_ONLY_TEXT } from "./inbox-attachment-approval";
 import { createInboxLiveSites, type InboxLiveBridgeSources, type InboxLiveSites } from "./inbox-live";
 import type { WebFraming } from "./inbox-web-prototypes";
@@ -392,6 +396,9 @@ import { PERSONAL_AGENTS_BANNER_BASE } from "@plannotator/core/inbox-personal-ag
 import { DIFF_FONT_SOURCES } from "@plannotator/shared/diff-fonts";
 import { personalAgentConnectedHere } from "./inbox-personal-agents";
 import { createInboxAgentDoor, INBOX_AGENT_DOOR_PATH } from "./inbox-agent-door";
+import { createInboxAgentMcp, INBOX_AGENT_MCP_PATH } from "./inbox-agent-mcp";
+import { createInboxAgentOauth } from "./inbox-agent-oauth";
+import { startInboxAgentPublic } from "./inbox-agent-public";
 import { createInboxCloudWake, type InboxCloudWaker } from "./inbox-cloud-wake";
 import {
   claudePluginBehindInbox,
@@ -850,6 +857,8 @@ export interface InboxServerOptions {
   dataCheckMs?: number;
   /** How long a streamed attachment answer may go unread before its file handle closes (inbox-byte-range.ts). Default `STREAM_IDLE_CLOSE_MS`; tests shorten it. */
   streamIdleMs?: number;
+  /** The waits between tries of a decision receipt the channel did not take. Tests shorten them. */
+  decisionReceiptRetryMs?: readonly number[];
   /**
    * Called after the window's Restart (the "A new version is ready" line),
    * once this server has stopped listening: the caller starts the binary on
@@ -1300,6 +1309,7 @@ const ERROR_STATUS: Record<string, number> = {
   attachment_in_trash: 409,
   attachment_changed_type: 409,
   attachment_version_changed: 409,
+  decision_not_yours: 403,
   attachment_not_text: 415,
   attachment_not_image: 415,
   attachment_not_video: 415,
@@ -1661,6 +1671,16 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   // The tailnet's requests this computer opened itself (a browser here on the tailnet address: inbox-tailscale.ts
   // `ownNode`). Still the tailnet for every guard but the ones that act on this computer's screen (`screenVia`).
   const fromOwnTailnetNode = new WeakSet<Request>();
+  /** The Tailscale login a request came with, checked at the tailnet listener. A request through any other door has none. */
+  const tailnetLogin = new WeakMap<Request, string>();
+  const deciders = () => resolveInboxDeciders(loadConfig({ quiet: true }));
+  /** Who a request is, by config.json `inboxDeciders`: never from its body. */
+  const decidedByOf = (req: Request): string | null => {
+    const login = tailnetLogin.get(req);
+    if (!login) return null;
+    for (const [name, known] of deciders()) if (known === login) return name;
+    return null;
+  };
   /** This computer's own window (Show in Rex's `here`): its loopback port, or its tailnet address opened here; never the door. */
   const thisComputersWindow = (req: Request, via: RequestVia): boolean => !fromDeviceDoor.has(req) && (via === "local" || fromOwnTailnetNode.has(req));
   /** For the routes that act on this computer's screen (Open in, Finder, Terminal, sign-in's browser): a window here on the tailnet address counts as here. */
@@ -2674,6 +2694,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     baseUrl: agentBaseUrl,
     resolveProject,
     projectRootOf: (path) => projectRoots.resolve(path),
+    deciders: () => [...deciders().keys()],
     recordAttachments: (paths, project, base) =>
       recordInboxAttachments(store.dir, paths, { base, at: new Date().toISOString() }),
     linkPulls: sendLinkPulls,
@@ -7243,7 +7264,17 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   });
   offWakeStatus = (session) => codexWake.status(session) ?? qwenWake.status(session) ?? t3Wake.status(session) ?? antigravityWake.status(session);
 
+  const agentMcpOn = () => resolveInboxAgentMcp(loadConfig({ quiet: true }));
+  // The public MCP address (inbox-agent-public.ts), started once the port is open.
+  const agentPublicAt = resolveInboxAgentMcpPublic(loadConfig({ quiet: true }));
+  let agentPublic: { url: string; port: number; connectCode: (deviceId: string) => string; stop: () => void } | null = null;
   const cloudAgents = createInboxCloudAgents({
+    publicMcp: () => agentPublic,
+    mcpUrl: () => {
+      if (!agentMcpOn()) return undefined;
+      const url = tailscale.state().url;
+      return url ? new URL(INBOX_AGENT_MCP_PATH, url).href : null;
+    },
     store,
     dataDir,
     onChange: (agents) => {
@@ -7300,6 +7331,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   // `route`: the window routes a paired agent's `inbox rows`, `projects`, `icon` and `export-decisions` use, answered by
   // this listener's own handler as the same commands on this computer are (inbox-agent-routes.ts).
   const agentDoor = createInboxAgentDoor({ store, agents: cloudAgents, devices: () => phones?.agentDevices ?? null, mcp: mcpContext, route: (req) => handle(req, "local") });
+  const agentMcp = createInboxAgentMcp(agentDoor);
   const cloudWake = createInboxCloudWake({
     store: farHosts.store,
     agents: cloudAgents,
@@ -10093,15 +10125,17 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       if (answer) return answer;
     }
 
-    // A paired cloud agent's door (inbox-agent-door.ts): this computer only for now, never the tailnet or a browser.
-    if (path === INBOX_AGENT_DOOR_PATH) {
-      if (via === "tailnet") return localOnly();
+    // A paired cloud agent's door (inbox-agent-door.ts): this computer only, never the tailnet or a browser. Its MCP
+    // (inbox-agent-mcp.ts), while on, over the tailnet too, where the listener checked the Host.
+    const isAgentMcp = path === INBOX_AGENT_MCP_PATH && agentMcpOn();
+    if (path === INBOX_AGENT_DOOR_PATH || isAgentMcp) {
+      if (via === "tailnet" && !isAgentMcp) return localOnly();
       const forwarded = req.headers.get("x-forwarded-for");
-      if (!isLoopbackHostHeader(req.headers.get("host"), port) || (forwarded !== null && !isLoopbackForwardedFor(forwarded)) || req.headers.has("forwarded")) {
+      if (via !== "tailnet" && (!isLoopbackHostHeader(req.headers.get("host"), port) || (forwarded !== null && !isLoopbackForwardedFor(forwarded)) || req.headers.has("forwarded"))) {
         return json({ error: "The agent door answers only this machine.", code: "forbidden_host" }, 403);
       }
       if (origin !== null) return json({ error: "Browser requests are not accepted here.", code: "origin_not_allowed" }, 403);
-      return agentDoor.handle(req);
+      return isAgentMcp ? agentMcp.handle(req) : agentDoor.handle(req);
     }
 
     if (path === "/mcp") {
@@ -11402,7 +11436,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         if (isCrossSiteRequest(req)) return json(INBOX_CROSS_SITE_BODY, 403);
         // An own start's agents are the thread's, never Settings' list.
         const cloudView = () => ({ agents: cloudAgents.listed().map(cloudAgents.view) });
-        if (path === "/api/inbox/cloud-agents" && req.method === "GET") return json({ ...cloudView(), available: await cloudGate.available(cloudAgents.listed().length) });
+        if (path === "/api/inbox/cloud-agents" && req.method === "GET") return json({ ...cloudView(), available: agentMcpOn() || agentPublic !== null || (await cloudGate.available(cloudAgents.listed().length)) });
         if (req.method !== "POST") return json({ error: "Use POST." }, 405);
         // Paired agents (pairing, Test, keys, the wake address) are not behind `cloud-agents`, which is boat and Conductor alone.
         const body = await readBody(req);
@@ -13121,7 +13155,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
                       })()
                   : {}),
                 // A verdict on a file the agent asked to approve (checked above): any Inbox, any capability.
-                ...(body.attachment_verdict !== undefined && body.attachment_verdict !== null ? { attachment_verdict: body.attachment_verdict } : {}),
+                ...(body.attachment_verdict !== undefined && body.attachment_verdict !== null ? { attachment_verdict: body.attachment_verdict, decided_by: decidedByOf(req) } : {}),
                 // The questions the person chose to skip ("Skip them"): only these. The old
                 // `skip_unanswered` flag is ignored (approval "inbox-explicit-skip", 2026-10-21).
                 skip: body.skip,
@@ -13153,6 +13187,18 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
             }
             // A /create-routine Send's grant, before its session (a new one too) can read the reply.
             if (!result.replayed) noteSend(req, body, result.reply);
+            // A decision by a named person: its receipt goes to the channel (inbox-decision-receipts.ts).
+            if (!result.replayed && result.reply.attachment_verdict?.by) {
+              const asked = store.message(messageId);
+              const agent = asked?.author.kind === "agent" ? asked.author : null;
+              decisionReceipts.decided({
+                id: result.reply.id,
+                file: asked?.attachments?.find((file) => file.id === result.reply.attachment_verdict!.attachment_id)?.name ?? "a file",
+                asked_by: agent?.name ?? (agent?.host ? (INBOX_HOST_NAMES[agent.host] ?? agent.host) : "an agent"),
+                verdict: result.reply.attachment_verdict,
+                at: result.reply.created_at,
+              });
+            }
             if (ship?.instructs && !result.replayed) shipIt.began(result.reply, store.message(answersId) ?? result.reply);
             // Written: the new session starts before anything else this Send tidies, so nothing after can leave it unstarted.
             replyLaunch.settle(launching, { message: result.reply, replayed: result.replayed });
@@ -13443,6 +13489,13 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   // tailnet listener's dispatch, and on the door's own listeners (inbox-devices.ts `doorOnly`).
   const loopbackFetch = async (req: Request): Promise<Response> => encodeInboxResponse(req, await fetch(req));
 
+  const decisionReceipts = createInboxDecisionReceipts({
+    inboxDir: store.dir,
+    webhook: inboxDecisionWebhook(process.env[INBOX_DECISION_WEBHOOK_ENV]),
+    note: (event, data) => debugLog?.note(event, data),
+    ...(options.decisionReceiptRetryMs ? { retryMs: options.decisionReceiptRetryMs } : {}),
+  });
+
   attachmentRoutes = createInboxAttachmentRoutes({
     store,
     serverSession,
@@ -13450,6 +13503,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     readBody,
     streamIdleMs: options.streamIdleMs,
     scheduleImageCapture: imageCapture.schedule,
+    viewerOf: decidedByOf,
     artifactMarksOf: (threadId: string) => artifactMarkBook.threadMarks(threadId, Date.now()),
     removedFile: (threadId: string, attachmentId: string) => artifactMarkBook.removedFile(threadId, attachmentId),
     // A deleted thread or project ends its own start, as archiving does.
@@ -13488,8 +13542,10 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     dataDir,
     port: () => port,
     registry: () => registry,
+    agentMcp: agentMcpOn,
     dispatch: async (req, from) => {
       if (from?.ownNode) fromOwnTailnetNode.add(req);
+      if (from) tailnetLogin.set(req, from.login);
       return markPlannotatorResponse(await encodeInboxResponse(req, await served(req, "tailnet")));
     },
     tailscale: options.tailscale,
@@ -13507,6 +13563,21 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     },
   });
   tailscale.start();
+  if (agentPublicAt) {
+    try {
+      const url = new URL(INBOX_AGENT_MCP_PATH, agentPublicAt.url).href;
+      const oauth = createInboxAgentOauth({
+        dataDir,
+        origin: agentPublicAt.url,
+        resource: url,
+        agentName: (deviceId) => (phones?.agentDevices.byId(deviceId)?.revoked_at === null ? (cloudAgents.byDevice(deviceId)?.name ?? null) : null),
+      });
+      agentPublic = { url, connectCode: oauth.connectCode, ...startInboxAgentPublic({ ...agentPublicAt, mcp: agentMcp, oauth }) };
+    } catch (error) {
+      process.stderr.write(`[plannotator] The public MCP address did not start: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
+  decisionReceipts.resume();
   cfAccess = createInboxCfAccess({
     dataDir,
     registry: () => registry,
@@ -13787,6 +13858,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     acted.flush();
     clearInterval(dataCheck);
     clearInterval(threadSweep);
+    decisionReceipts.stop();
     indexSaves.stop();
     windows.stop();
     liveSites.stop();
@@ -13871,6 +13943,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     coordinatorMadeNotes?.close();
     coordinatorSwitch?.close();
     void mcp.close().catch(() => {});
+    agentPublic?.stop();
     server.stop(true);
     // The tailnet mapping and the door listener, the Wi-Fi listener and its
     // Bonjour record, before a restart starts the new run.

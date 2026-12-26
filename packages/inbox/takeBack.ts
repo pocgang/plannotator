@@ -38,6 +38,8 @@ export function takeBackOffered(message: InboxMessageWire, only: boolean): boole
   if (message.ack_of || message.tidy || (message.set_aside?.length ?? 0) > 0 || (message.reopened?.length ?? 0) > 0 || (message.reask?.length ?? 0) > 0) return false;
   if (message.tags?.some((tag) => tag.delivery || tag.read_at)) return false;
   if ((message.sent_annotations ?? 0) > 0) return false;
+  // A named decision stays on record: its decider takes a GO back on the file.
+  if (message.attachment_verdict?.by) return false;
   return message.id !== message.thread_id || only;
 }
 

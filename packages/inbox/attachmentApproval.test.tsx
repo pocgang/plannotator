@@ -86,9 +86,29 @@ test.skipIf(!hasDom)("the tile's second line says where a gated file stands; any
   expect(await lines(spec({ approval: 'waiting' }))).toEqual({ text: 'Needs your approval', state: 'waiting' });
   expect(await lines(spec({ approval: 'approved' }))).toEqual({ text: 'Approved', state: 'approved' });
   expect(await lines(spec({ approval: 'approved_earlier' }))).toEqual({ text: 'Approved an earlier version', state: 'approved_earlier' });
+  // Assigned to a named person: "your" only to them.
+  const named = { decider: 'ada', decider_action: 'merge pull request 12' };
+  expect((await lines(spec({ approval: 'waiting', ...named, decider_is_viewer: true }))).text).toBe('Needs your GO or NO-GO');
+  expect((await lines(spec({ approval: 'waiting', ...named }))).text).toBe('Waits for ada');
+  expect((await lines(spec({ approval: 'approved', decided: 'go', ...named }))).text).toBe('GO by ada');
+  expect((await lines(spec({ approval: 'approved_earlier', decided: 'go', ...named }))).text).toBe('GO by ada for an earlier version');
+  expect((await lines(spec({ decided: 'no_go', ...named }))).text).toBe('NO-GO by ada');
+  expect((await lines(spec({ decided: 'taken_back', ...named }))).text).toBe('GO taken back by ada');
   const plain = await lines(spec({ needs_approval: undefined }));
   expect(plain.state).toBeNull();
   expect(plain.text).toContain('Markdown');
+});
+
+test.skipIf(!hasDom)('Take back names the version the GO was for, not the one shown now', async () => {
+  const bodies: Record<string, any>[] = [];
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(JSON.stringify({ reply: { id: 'msg_reply' }, questions: [], replayed: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  const given = 'd'.repeat(64);
+  await render(header(spec({ approval: 'approved_earlier', decider: 'ada', decider_action: 'merge pull request 12', decider_is_viewer: true, decided: 'go', decided_sha256: given })));
+  await act(async () => host!.querySelector<HTMLButtonElement>('[data-decision-revoke]')!.click());
+  expect(bodies.find((body) => body.attachment_verdict)?.attachment_verdict).toMatchObject({ sha256: given, verdict: 'revoked' });
 });
 
 test.skipIf(!hasDom)('Approve sends the verdict on the bytes the pane drew, with no native title, then reads Approved', async () => {
@@ -273,4 +293,26 @@ test.skipIf(!hasDom)('a comment held for a linked computer and still in its box 
     resetMachineRoutes();
     clearHeldComments();
   }
+});
+
+test.skipIf(!hasDom)('a named decision: only the decider is offered GO and NO-GO, and a GO sends the bytes shown', async () => {
+  const posts: Record<string, any>[] = [];
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    posts.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(JSON.stringify({ reply: { id: 'msg_reply' }, questions: [], replayed: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  const named = { approval: 'waiting' as const, decider: 'ada', decider_action: 'merge pull request 12' };
+  await render(header(spec(named)));
+  expect(host!.textContent).toBe('Waits for ada: merge pull request 12');
+  expect(host!.querySelector('button')).toBeNull();
+  act(() => root?.unmount());
+  host?.remove();
+
+  await render(header(spec({ ...named, decider_is_viewer: true })));
+  expect(host!.querySelector('[data-decision-nogo]')).not.toBeNull();
+  await act(async () => host!.querySelector<HTMLButtonElement>('[data-decision-go]')!.click());
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.attachment_verdict).toMatchObject({ sha256: SHOWN, verdict: 'approved' });
+  expect(host!.querySelector('[data-decision-go]')).toBeNull();
+  expect(host!.textContent).toContain('GO by ada');
 });

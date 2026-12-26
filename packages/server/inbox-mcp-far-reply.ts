@@ -252,6 +252,8 @@ export async function farAgentReply(
   // Files and the pictures the body shows from this disk: read here, sent there, named as the body names them.
   const named = Array.isArray(input.attachments) ? (input.attachments as unknown[]).filter((item): item is string => typeof item === "string") : [];
   // The file the person approves (`approval`) goes with the files, and is named there by its place among them.
+  // A decision is tied to a login only on the computer the person opens over Tailscale: never sent on as one open to all.
+  if (input.decider !== undefined) throw new InboxError("validation_error", "decider: only in a thread that lives on this computer.", { field: "decider" });
   const gated = withApprovalPath(named, input.approval, here);
   const given = gated.attachments ?? [];
   const ownFiles = cloud ? cloudReplyFiles(input.body, given, sent ?? []) : null;

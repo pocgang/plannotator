@@ -118,6 +118,13 @@ export interface InboxAttachment {
    * message. Absent on every other attachment. Additive.
    */
   needs_approval?: true;
+  /**
+   * The one person this decision is for (send_message's `decider`), by the name config.json `inboxDeciders` gives their
+   * Tailscale login. Only their verdict is taken. Absent: anyone the Inbox lets in may answer. Additive.
+   */
+  decider?: string;
+  /** With `decider`: the one action a GO allows, in the agent's words (send_message's `action`). */
+  decider_action?: string;
 }
 
 /**
@@ -175,6 +182,12 @@ export interface InboxAttachmentState extends InboxAttachment {
   unavailable: InboxAttachmentUnavailable | null;
   /** A file the agent asked to approve: where it stands (absent on every other file, and from an older Inbox). */
   approval?: InboxAttachmentApproval;
+  /** The decision is this window's to make: its request came with the `decider`'s own login. Absent otherwise. */
+  decider_is_viewer?: true;
+  /** The `decider`'s own latest answer: a GO they can still take back, a NO-GO, or a GO taken back. Absent while it waits. */
+  decided?: 'go' | 'no_go' | 'taken_back';
+  /** The version `decided` is for: taking a GO back names this one, whatever the file is now. */
+  decided_sha256?: string;
   /**
    * A `waiting` file the person set aside with Mark read: the thread no longer waits on it and its tile reads as any
    * file's, but its header still offers Approve and Send Feedback. Absent otherwise, and from an older Inbox.

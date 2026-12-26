@@ -246,9 +246,17 @@ export interface InboxAttachmentVerdictRecord {
   attachment_id: string;
   /** The sha256 of the bytes the person read and answered. */
   sha256: string;
-  verdict: InboxReviewVerdict;
+  /** `revoked`: the decider took their GO back. Only on a decision with a `decider`, and only after its GO. */
+  verdict: InboxReviewVerdict | 'revoked';
   /** How many of the person's comments on the file rode the reply. */
   comments: number;
+  /**
+   * Who decided: the name config.json `inboxDeciders` gives the Tailscale login the request came with. The server sets
+   * it, never the page. Absent when the request carried no login the Inbox has a name for.
+   */
+  by?: string;
+  /** The one action the decision is about, copied from the request (`decider_action`). */
+  action?: string;
 }
 
 /** The window's reply field for a verdict on a file (the Inbox checks the bytes, then records `attachment_verdict`). */
@@ -279,11 +287,57 @@ export function inboxAttachmentVerdictWords(verdict: InboxReviewVerdict, name: s
     : `I reviewed ${file} and I am asking for changes.`;
 }
 
+/** The first words of a verdict on a decision that names its decider: GO or NO-GO, then the file. */
+export function inboxDecisionWords(verdict: InboxAttachmentVerdictRecord['verdict'], name: string, comments: number): string {
+  const head = `${inboxDecisionWord(verdict)}: ${inboxReviewTitleLine(name)}.`;
+  return comments > 0 ? `${head} ${comments === 1 ? 'My comment is' : `My ${comments} comments are`} below.` : head;
+}
+
+export function inboxDecisionWord(verdict: InboxAttachmentVerdictRecord['verdict']): 'GO' | 'NO-GO' | 'GO TAKEN BACK' {
+  return verdict === 'approved' ? 'GO' : verdict === 'revoked' ? 'GO TAKEN BACK' : 'NO-GO';
+}
+
+/**
+ * The line an agent reads under a verdict whose person the Inbox could name: who decided, what, and on which bytes.
+ * Made from the server's record, so it holds whatever the reply's own words say. Empty on every other message.
+ */
+export function inboxDecisionReceiptLine(message: { id?: string; created_at?: string; attachment_verdict?: InboxAttachmentVerdictRecord | null }): string {
+  const verdict = message.attachment_verdict;
+  if (!verdict?.by) return '';
+  const about = verdict.action ? ` Action: ${inboxReviewTitleLine(verdict.action)}.` : '';
+  return `(Decision receipt${message.id ? ` ${message.id}` : ''}: ${inboxDecisionWord(verdict.verdict)} by ${verdict.by}${message.created_at ? ` at ${message.created_at}` : ''}, for sha256 ${verdict.sha256} only.${about})`;
+}
+
+/**
+ * read_thread's line for a decision with a decider, read right before the agent acts: only a standing GO allows the
+ * action. `file`: the file now against the version the GO is for; `unknown` when nobody could compare them here.
+ */
+export function inboxDecisionStandsLine(fact: InboxApprovalFact, file: 'same' | 'changed' | 'unknown'): string {
+  const verdict = fact.verdict;
+  if (!fact.decider || !verdict) return '';
+  const head = `Decision on ${inboxReviewTitleLine(fact.name)} by ${fact.decider}: ${inboxDecisionWord(verdict.verdict)}`;
+  if (verdict.verdict !== 'approved') return `${head}. Do not act on it.`;
+  if (file === 'changed') return `${head}, but the file changed since. Do not act on it; ask again with this version.`;
+  if (file === 'unknown') return `${head}, but the Inbox could not check the file: it is gone, unreadable or over 8 MB. Act only if its sha256 is ${verdict.sha256}.`;
+  return `${head}, stands for sha256 ${verdict.sha256}.`;
+}
+
+/** The window's line for a named person's answer: on the file's tile and in its header. `earlier`: the file changed since. */
+export function inboxDecidedLine(decider: string, decided: 'go' | 'no_go' | 'taken_back', earlier: boolean): string {
+  if (decided === 'taken_back') return `GO taken back by ${decider}`;
+  return `${decided === 'go' ? 'GO' : 'NO-GO'} by ${decider}${earlier ? ' for an earlier version' : ''}`;
+}
+
+/** What a person reads when they answer a decision that is someone else's. */
+export function inboxDecisionNotYoursText(decider: string): string {
+  return `This decision is for ${decider}. Nothing was recorded.`;
+}
+
 /** The parts of a thread's message the approval rules read. */
 export interface InboxApprovalThreadMessage {
   id: string;
   author: { kind: string };
-  attachments?: readonly { id: string; path: string; name: string; needs_approval?: true }[] | null;
+  attachments?: readonly { id: string; path: string; name: string; needs_approval?: true; decider?: string; decider_action?: string }[] | null;
   attachment_verdict?: InboxAttachmentVerdictRecord;
   supersedes?: readonly string[];
 }
@@ -295,6 +349,10 @@ export interface InboxApprovalFact {
   name: string;
   path: string;
   verdict: InboxAttachmentVerdictRecord | null;
+  /** The one person the decision is for; null: anyone the Inbox lets in. */
+  decider: string | null;
+  /** The one action a GO allows; null without a decider. */
+  action: string | null;
   /** The agent sent the same file again with `approval` in a later message: this one no longer waits. */
   newer: boolean;
   /** The later message that took the request back: its `supersedes` names this file's message whole. */
@@ -309,13 +367,15 @@ export function inboxApprovalFacts(messages: readonly InboxApprovalThreadMessage
     for (const file of message.attachments ?? []) {
       if (file.needs_approval !== true) continue;
       const later = messages.slice(index + 1);
-      const verdicts = later.filter((m) => isPersonAuthor(m.author) && m.attachment_verdict?.attachment_id === file.id);
+      const verdicts = later.filter((m) => isPersonAuthor(m.author) && m.attachment_verdict?.attachment_id === file.id && (!file.decider || m.attachment_verdict.by === file.decider));
       out.push({
         message_id: message.id,
         attachment_id: file.id,
         name: file.name,
         path: file.path,
         verdict: verdicts.at(-1)?.attachment_verdict ?? null,
+        decider: file.decider ?? null,
+        action: file.decider_action ?? null,
         newer: later.some((m) => m.author.kind === 'agent' && (m.attachments ?? []).some((a) => a.needs_approval === true && a.path === file.path)),
         withdrawn_by: later.find((m) => isAgentAuthor(m.author) && m.supersedes?.includes(message.id))?.id ?? null,
       });

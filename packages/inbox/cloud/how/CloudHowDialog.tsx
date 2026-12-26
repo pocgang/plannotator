@@ -3,7 +3,6 @@ import { Icon } from '../../icons';
 import { Modal } from '../../components/Updates';
 import { HowElsewhere } from './HowElsewhere';
 import { HowPairing } from './HowPairing';
-import { HowRelay } from './HowRelay';
 import { HowReplies } from './HowReplies';
 
 type Panel = {
@@ -26,16 +25,9 @@ const PANELS: Panel[] = [
   {
     id: 'pairing',
     picture: <HowPairing />,
-    seen: 'Pick a kind and a name, copy the message Plannotator shows once, and the agent connects.',
-    title: 'Pair it with one message',
-    line: 'Pick its kind and a name, then send it the message Plannotator shows you. It sets itself up. A Claude Code routine gets three short pieces for its settings instead.',
-  },
-  {
-    id: 'relay',
-    picture: <HowRelay />,
-    seen: 'Your computer and the cloud agent each call out to the relay in the middle. Messages in the relay are locked.',
-    title: 'Messages pass through a locked mailbox',
-    line: 'Your computer and the agent each call out to the relay, so your computer opens no door to the internet. Only they hold the keys: the relay cannot read a word.',
+    seen: 'Pick a kind and a name, copy what Plannotator shows once, and the agent connects.',
+    title: 'Give it its own way in',
+    line: 'Pick its kind and a name, then add the MCP settings Plannotator shows you once on its computer. It connects over your tailnet, with a token of its own.',
   },
   {
     id: 'replies',
@@ -43,7 +35,7 @@ const PANELS: Panel[] = [
     seen: 'With a wake address, your computer calls the agent’s own service and a run starts. Without one, it reads your reply when it next checks.',
     title: 'It hears back when you reply',
     line: 'With a wake address, your computer starts it within a minute of your reply. Without one, it reads your reply when it next checks.',
-    note: 'A wake goes straight from your computer to the agent’s own service, such as Anthropic for a Claude Code routine or xAI for Grok Bot, and carries your reply’s words there. It does not pass through the relay.',
+    note: 'A wake goes straight from your computer to the agent’s own service, such as Anthropic for a Claude Code routine or xAI for Grok Bot, and carries your reply’s words there.',
   },
 ];
 

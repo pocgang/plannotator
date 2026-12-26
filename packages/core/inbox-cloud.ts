@@ -370,6 +370,7 @@ export const INBOX_CLOUD_MUSE_PAGE = "https://plannotator.ai/inbox/muse.md";
 
 export type InboxCloudSetup =
   | { kind: "message"; message: string }
+  | { kind: "mcp"; claude: string; json: string; public?: InboxCloudPublicMcp }
   | { kind: "claude-routine"; variable: string; domains: string; script: string; instructions: string };
 
 // Every host scripts/install.sh reaches with --minimal: the script, the latest tag, the release and where GitHub serves its files.
@@ -387,6 +388,23 @@ export function inboxCloudRelayHost(pairingRelayUrl: string): string {
   } catch {
     return pairingRelayUrl;
   }
+}
+
+/** The public address for an agent outside the tailnet, and the one-time code its sign-in page asks for. */
+export interface InboxCloudPublicMcp {
+  url: string;
+  code: string;
+}
+
+/** What connects an agent by MCP (server inbox-agent-mcp.ts): Claude Code's own command, and the settings every other client reads. */
+export function inboxCloudMcpSetup(url: string, token: string, open?: InboxCloudPublicMcp): InboxCloudSetup {
+  const Authorization = `Bearer ${token}`;
+  return {
+    kind: "mcp",
+    claude: `claude mcp add --transport http plannotator-inbox ${url} --header "Authorization: ${Authorization}"`,
+    json: JSON.stringify({ mcpServers: { "plannotator-inbox": { type: "http", url, headers: { Authorization } } } }, null, 2),
+    ...(open ? { public: open } : {}),
+  };
 }
 
 export function inboxCloudSetup(preset: InboxCloudPreset, pairing: string, relayHost: string): InboxCloudSetup {

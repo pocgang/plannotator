@@ -1,5 +1,5 @@
 import { isPersonAuthor } from "@plannotator/core/inbox-types";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { createMcpHandler, type Tool } from "@modelcontextprotocol/server";
 import { inboxCloudHostOf } from "@plannotator/core/inbox-cloud";
 import type { InboxProject } from "@plannotator/core/inbox-types";
 import { INBOX_MAX_REQUEST_BYTES, mcpAnswerOfResponse } from "@plannotator/shared/inbox/connection";
@@ -12,6 +12,7 @@ import { inboxUploadAttachments, readInboxUpload, receiveInboxUpload, removeInbo
 import { inboxAgentFetchAction, inboxAgentFetchFields } from "./inbox-agent-files";
 import { INBOX_AGENT_FETCH_FILE } from "@plannotator/shared/inbox/agent-pairing";
 import { bytesOfBase64, createInboxAgentPieces, inboxAgentPieceAction } from "./inbox-agent-pieces";
+import { createInboxAgentOwn } from "./inbox-agent-own";
 import { inboxAgentRouteAction } from "./inbox-agent-routes";
 import { hasCloudWake, type InboxCloudAgent, type InboxCloudAgents } from "./inbox-cloud-agents";
 import type { InboxSendUpload } from "./inbox-cloud-pictures";
@@ -71,6 +72,27 @@ export function startedScope(store: Pick<InboxStore, "message">, threadId: strin
 const IDENTITY_FIELDS = ["agent_session", "agent_name", "agent_host"];
 const PROJECT_FIELD = "project";
 const EVERY_PROJECT = "\u0000every-project";
+const PROJECT_SCHEMA = { type: "string", description: "A project's name, as whoami lists them." };
+const ATTACHMENTS_SCHEMA = {
+  type: "array",
+  description: "Files to show the person beside your message, each as its bytes, at most 16 MB together. A path on your computer is refused.",
+  items: { type: "object", properties: { name: { type: "string", description: 'The file\'s name, e.g. "plan.md".' }, data: { type: "string", description: "The file's bytes as base64." } }, required: ["name", "data"], additionalProperties: false },
+};
+/** The door's own tools, beside the Inbox's. */
+const DOOR_TOOLS: Tool[] = [
+  { name: WHOAMI, description: "Your name here and the projects of this Inbox.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  {
+    name: INBOX_AGENT_FETCH_FILE,
+    description: "A file of a message, as bytes. A big file comes in pieces: call again with offset set to next_offset until it is null.",
+    inputSchema: {
+      type: "object",
+      properties: { message_id: { type: "string" }, file: { type: "string", description: "The file's id or name, as read_thread shows it." }, offset: { type: "integer", minimum: 0 } },
+      required: ["message_id", "file"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+  },
+];
 
 export interface InboxAgentDoorDevices {
   byToken: (token: string) => InboxDevice | null;
@@ -141,6 +163,7 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     }
     return false;
   };
+  const own = createInboxAgentOwn(store, inScope);
 
   /**
    * The context of one call: a local agent's (`context.mcp`), the same checks, plus what only the pairing has. It works
@@ -197,10 +220,21 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     );
     return mcpAnswerOfResponse(response.status, await response.text());
   };
-  const servedTools = async (mcpContext: InboxMcpContext): Promise<Map<string, string[]>> => {
-    const answer = await mcpRequest(mcpContext, "tools/list", {});
-    const tools = ((answer?.result as { tools?: { name: string; inputSchema?: { properties?: Record<string, unknown> } }[] } | undefined)?.tools ?? []);
-    return new Map(tools.map((tool) => [tool.name, Object.keys(tool.inputSchema?.properties ?? {})]));
+  const toolsOf = async (mcpContext: InboxMcpContext): Promise<Tool[]> => ((await mcpRequest(mcpContext, "tools/list", {}))?.result as { tools?: Tool[] } | undefined)?.tools ?? [];
+  const servedTools = async (mcpContext: InboxMcpContext): Promise<Map<string, string[]>> =>
+    new Map((await toolsOf(mcpContext)).map((tool) => [tool.name, Object.keys(tool.inputSchema.properties ?? {})]));
+
+  /** The tools as an agent elsewhere calls them: no identity fields, a project by its name, files as bytes. */
+  const toolsFor = async (agent: InboxCloudAgent): Promise<Tool[]> => {
+    const tools = (await toolsOf(contextFor(agent, []))).map((tool): Tool => {
+      const { project_path: folder, attachments, ...properties } = (tool.inputSchema.properties ?? {}) as Record<string, object>;
+      for (const field of IDENTITY_FIELDS) delete properties[field];
+      if (folder) properties[PROJECT_FIELD] = PROJECT_SCHEMA;
+      if (attachments && tool.name !== "routine") properties.attachments = ATTACHMENTS_SCHEMA;
+      const required = tool.inputSchema.required?.filter((field) => field in properties);
+      return { ...tool, inputSchema: { ...tool.inputSchema, properties: properties as Tool["inputSchema"]["properties"], ...(required ? { required } : {}) } };
+    });
+    return [...DOOR_TOOLS, ...tools].filter((tool) => !agent.started || tool.name === WHOAMI || STARTED_TOOLS.has(tool.name));
   };
 
   const projectNamed = (agent: InboxCloudAgent, value: unknown): InboxProject => {
@@ -375,6 +409,9 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     const { items, received } = (tool !== "routine" && fields.includes("attachments")) || guidePictures ? await receive(agent, args.attachments) : { items: null, received: [] };
     try {
       const sent = argumentsFor(agent, tool, fields, args, guidePictures ? null : items, commandId);
+      // `approval` names one of the files it sent as bytes, by its name.
+      const gated = received.filter((file) => file.name === args.approval);
+      if (gated.length === 1) sent.approval = gated[0]!.id;
       if (guidePictures) delete sent.attachments;
       const answer = await mcpRequest(contextFor(agent, uploadsOf(received)), "tools/call", { name: tool, arguments: sent });
       if (!answer || answer.error) return fail("internal_error", answer?.error?.message ?? "The Inbox gave no answer.");
@@ -383,8 +420,8 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
       removeInboxUploads(store.dir, received.map((file) => file.id));
     }
   };
-  const handle = async (req: Request): Promise<Response> => {
-    if (req.method !== "POST") return json({ error: "Use POST." }, 405);
+  /** The agent device a request's token belongs to, or the refusal. */
+  const deviceOf = (req: Request): { devices: InboxAgentDoorDevices; device: InboxDevice } | Response => {
     const match = /^Bearer\s+(\S+)$/i.exec((req.headers.get("authorization") ?? "").trim());
     if (!match) return refuse(401, "device_token_missing", "This request needs the cloud agent's pairing.");
     const devices = context.devices();
@@ -393,13 +430,50 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
       if (devices?.isOtherDevice(match[1]!)) return refuse(403, "device_not_an_agent", "A phone's or a linked machine's token opens the device door, not the agent door.");
       return refuse(401, "device_token_invalid", "This pairing does not belong to a paired cloud agent.");
     }
+    return { devices: devices!, device };
+  };
+
+  const handle = async (req: Request): Promise<Response> => {
+    if (req.method !== "POST") return json({ error: "Use POST." }, 405);
+    const found = deviceOf(req);
+    if (found instanceof Response) return found;
     let request: { tool?: unknown; arguments?: unknown };
     try {
       request = (await req.json()) as typeof request;
     } catch {
       request = null as unknown as typeof request;
     }
-    return serve(devices!, device, request, null);
+    return serve(found.devices, found.device, request, null);
+  };
+
+  /** A paired agent's tools and calls in its own threads, for its MCP (inbox-agent-mcp.ts), or the refusal of its token. */
+  const paired = (req: Request, signedIn: string | null = null): { tools: () => Promise<Tool[]>; call: (tool: string, args: Record<string, unknown>) => Promise<ToolResult> } | Response => {
+    const known = signedIn === null ? null : context.devices();
+    const signedInDevice = signedIn === null ? null : known?.byId(signedIn);
+    // A sign-in that names no agent is refused, never tried as a token.
+    const found = signedIn === null ? deviceOf(req) : known && signedInDevice ? { devices: known, device: signedInDevice } : refuse(401, "device_revoked", "This cloud agent was removed from the Inbox. Pair it again.");
+    if (found instanceof Response) return found;
+    const { devices, device } = found;
+    const agent = agents.byDevice(device.id);
+    if (device.revoked_at !== null || !agent) return refuse(401, "device_revoked", "This cloud agent was removed from the Inbox. Pair it again.");
+    return {
+      tools: async () => own.tools(await toolsFor(agent)),
+      call: async (tool, args) => {
+        try {
+          const answered = agent.started ? null : own.answer(agent, tool, args);
+          if (answered) {
+            devices.touch(device.id);
+            agents.seen(device.id);
+            return answered;
+          }
+        } catch (error) {
+          if (error instanceof InboxError) return fail(error.code, error.message);
+          throw error;
+        }
+        const answer = (await (await serve(devices, device, { tool, arguments: args }, null)).json()) as { result?: ToolResult; code?: string; error?: string };
+        return answer.result ?? fail(answer.code ?? "internal_error", answer.error ?? "The Inbox gave no answer.");
+      },
+    };
   };
 
   const serve = async (devices: InboxAgentDoorDevices, device: InboxDevice, request: { tool?: unknown; arguments?: unknown } | null, commandId: string | null): Promise<Response> => {
@@ -433,5 +507,5 @@ export function createInboxAgentDoor(context: InboxAgentDoorContext) {
     return agent !== null && inScope(threadId, agent.session);
   };
 
-  return { handle, asAgent, inScopeOf };
+  return { handle, paired, asAgent, inScopeOf };
 }

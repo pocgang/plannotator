@@ -23,3 +23,14 @@ The record of what the person said about things they were shown, so an approved 
 It does not compare pictures. Only pull requests of this repository (its origin) count. A release check reads `approvals export` (no words, titles or names, and nothing of other projects) with `check --from <file>`; a missing or unreadable export never blocks.
 
 `plannotator inbox approvals --help` lists the verbs. Tests: `packages/server/inbox-approvals.test.ts`.
+
+## A decision for one named person
+
+An agent's `approval` can name who decides (`decider`) and the one thing a yes allows (`action`, required with it). Only that person can answer, once, for the exact bytes they read. Tests: `packages/server/inbox-decisions-named.test.ts`.
+
+- **Who may answer.** config.json `inboxDeciders` gives each Tailscale login a short name. The name on a verdict (`by`) comes from the login that `tailscale serve` puts on the request (`checkTailnetIdentity`, passed on by `inbox-tailscale.ts`), never from the body or from a header on the Inbox's own port. A request without a login (this computer's window, a paired phone, a linked computer, the Cloudflare door) gets 403 `decision_not_yours`, as does another person's.
+- **What is recorded.** On the person's reply, `attachment_verdict`: `verdict`, `sha256`, `by`, `action`. The reply's id is the receipt id and its `created_at` the server's time. Other bytes get 409 `attachment_version_changed`. A second answer is refused; the same press sent twice answers what it wrote.
+- **Taking it back.** `verdict: "revoked"`, for the decider's own standing GO only. The thread's Take back never removes a named decision (`inboxTakeBackRefusal`): it would let anyone who is let in undo it, or make a withdrawn GO stand again.
+- **What the agent gets.** The reply ends with the receipt line (`inboxDecisionReceiptLine`), and `read_thread` says where the decision stands now, including a file that changed since. The agent must read it right before acting: the Inbox cannot stop an agent that does not.
+- **What the channel gets.** With `PLANNOTATOR_INBOX_DECISION_WEBHOOK`, one line per decision. The decision is stored first. The line waits in `<dataDir>/inbox/decision-receipts/` until the webhook takes it, through retries and restarts, and a failed line changes no decision. A crash right after a send can repeat it, with the same receipt id.
+- **Limits.** A program running as the person on the person's own computer has their login and can answer as them. A file sent again without `decider` is an ordinary request anyone let in can answer, and its verdict is no named decision.

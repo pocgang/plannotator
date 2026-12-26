@@ -295,6 +295,8 @@ export interface InboxAttachmentRoutesContext {
   streamIdleMs?: number;
   /** Ask for the thread's uncaptured message images to be copied in the background (inbox-message-images.ts); a read never waits for it. */
   scheduleImageCapture?: (threadId: string) => void;
+  /** The name of the person a request comes from (config.json `inboxDeciders`), or null. */
+  viewerOf?: (req: Request) => string | null;
   /** A thread's Key, Archived and Trash marks (inbox-artifact-marks.ts), each by its artifact's key. */
   artifactMarksOf?: (threadId: string) => unknown[];
   /** A file whose artifact was emptied from the trash: never served, whether or not its bytes are still on disk. */
@@ -367,7 +369,7 @@ export function createInboxAttachmentRoutes(context: InboxAttachmentRoutesContex
         serverSession,
         // A changed large file is judged by its stat here and hashed when it is opened; a file the agent asked to
         // approve is hashed in full, and says where it stands (inbox-attachment-approval.ts).
-        attachments: withApprovalStates(store, threadId, await Promise.all(store.threadAttachments(threadId).map(({ attachment, message }) => inboxAttachmentState(attachment, message.id, { hash: listingHash(attachment) })))),
+        attachments: withApprovalStates(store, threadId, await Promise.all(store.threadAttachments(threadId).map(({ attachment, message }) => inboxAttachmentState(attachment, message.id, { hash: listingHash(attachment) }))), context.viewerOf?.(req) ?? null),
         // The images the messages show, captured as files (additive: a reader that does not know it draws nothing extra).
         inline_images: await Promise.all(store.threadInlineImages(threadId).map(({ attachment, message }) => inboxAttachmentState(attachment, message.id, { hash: "small" }))),
         annotations: comments.pending,

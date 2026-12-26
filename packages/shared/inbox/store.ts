@@ -322,7 +322,7 @@ import {
   type InboxTagLook,
 } from "@plannotator/core/inbox-types";
 import type { InboxReviewVerdictRecord } from "@plannotator/core/inbox-review";
-import { INBOX_APPROVAL_CHANGED_TEXT, inboxApprovalFacts, inboxApprovalWaits, type InboxApprovalFact, type InboxAttachmentVerdictRecord } from "@plannotator/core/inbox-review";
+import { INBOX_APPROVAL_CHANGED_TEXT, inboxDecisionNotYoursText, inboxApprovalFacts, inboxApprovalWaits, type InboxApprovalFact, type InboxAttachmentVerdictRecord } from "@plannotator/core/inbox-review";
 import type { InboxScheduledChange, InboxScheduledRun, InboxScheduledThread } from "@plannotator/core/inbox-scheduled-types";
 import { personWords } from "./person-words";
 import { checkAgentRenameName, checkAgentRenameSubject } from "./agent-rename-check";
@@ -600,6 +600,8 @@ export interface InboxReplyInput {
    * only from the person's window, phone or linked computer, after checking the bytes (inbox-attachment-approval.ts).
    */
   attachment_verdict?: unknown;
+  /** Who gives that verdict, as the server told it from the request's login (`inboxDeciders`): never from a request's body. */
+  decided_by?: string | null;
   /**
    * The person's answer to an agent's `:::plan` (shared/inbox/plan-reply.ts): `{ outcome: "start" | "send_back" |
    * "start_anyway", message_id? }`, `message_id` the plan's message (this reply's target, or an earlier message of its
@@ -9205,7 +9207,7 @@ export class InboxStore {
     const skips = listed.filter((r) => !planned.has(r.id) && inboxQuestionState(r, false) === "open");
     const attachments = input.attachments ?? [];
     const verdict = this.planReviewVerdict(message, input.review_verdict, carried);
-    const fileVerdict = this.planAttachmentVerdict(message, input.attachment_verdict, carried);
+    const fileVerdict = this.planAttachmentVerdict(message, input.attachment_verdict, carried, input.decided_by ?? null);
     // The reviews whose comments this reply carries (code review in the Inbox): marked on the reply, whichever
     // message it answers (a Send puts guide comments on the thread's newest agent message), so the window can
     // tell a review happened in this thread (`inboxThreadHadReview`).
@@ -9529,22 +9531,30 @@ export class InboxStore {
    * file's message, while it waits. Counts the file's comments the reply carries. Undefined without one. A Mark read
    * does not stop it: the person can still approve after setting the wait aside.
    */
-  private planAttachmentVerdict(message: InboxMessage, raw: unknown, carried: readonly InboxAnnotationRecord[]): InboxAttachmentVerdictRecord | undefined {
+  private planAttachmentVerdict(message: InboxMessage, raw: unknown, carried: readonly InboxAnnotationRecord[], by: string | null): InboxAttachmentVerdictRecord | undefined {
     if (raw === undefined || raw === null) return undefined;
     const refuse = (text: string): never => {
       throw new InboxError("validation_error", `attachment_verdict: ${text}`, { field: "attachment_verdict" });
     };
     if (typeof raw !== "object" || Array.isArray(raw)) return refuse("{ attachment_id, sha256, verdict }.");
     const { attachment_id: id, sha256, verdict } = raw as Record<string, unknown>;
-    if (verdict !== "approved" && verdict !== "changes_requested") return refuse('verdict: "approved" or "changes_requested".');
+    if (verdict !== "approved" && verdict !== "changes_requested" && verdict !== "revoked") return refuse('verdict: "approved", "changes_requested" or "revoked".');
     if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return refuse("sha256: the digest of the bytes read.");
     const fact = this.approvalFacts(message.thread_id).find((f) => f.attachment_id === id && f.message_id === message.id);
     if (!fact) return refuse("this message asks no approval of that file.");
+    // The decision names its person: a request with another login, or with none (this computer, a phone, a linked one), never answers for them.
+    if (fact.decider !== null && fact.decider !== by) throw new InboxError("decision_not_yours", inboxDecisionNotYoursText(fact.decider));
+    const comments = carried.filter((record) => record.attachment_id === fact.attachment_id).length;
+    const decided = { attachment_id: fact.attachment_id, sha256, verdict, comments, ...(by ? { by } : {}), ...(fact.action ? { action: fact.action } : {}) } as const;
+    // Taking a GO back: only the decider's own standing GO, on the version it was for, a newer one sent or not.
+    if (verdict === "revoked") {
+      if (fact.decider === null || fact.verdict?.verdict !== "approved" || fact.verdict.sha256 !== sha256) return refuse("no GO of yours stands on that version.");
+      return decided;
+    }
     // A newer version came while the person read this one: they read what the window says of a changed file.
     if (fact.newer) throw new InboxError("attachment_version_changed", INBOX_APPROVAL_CHANGED_TEXT, { field: "attachment_verdict" });
     if (!inboxApprovalWaits(fact) || this.closedByArchive(message) || this.approvalTrashed(fact)) return refuse(`${fact.name} no longer waits for approval.`);
-    const comments = carried.filter((record) => record.attachment_id === fact.attachment_id).length;
-    return { attachment_id: fact.attachment_id, sha256, verdict, comments };
+    return decided;
   }
 
   /**

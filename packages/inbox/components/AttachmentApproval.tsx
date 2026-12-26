@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { InboxAnnotationRecord, InboxAttachmentState } from '@plannotator/core/inbox-types';
 import type { MachineView, OutboxView } from '@plannotator/core/inbox-wire-models';
-import { inboxAttachmentVerdictWords } from '@plannotator/core/inbox-review';
+import { inboxAttachmentVerdictWords, inboxDecidedLine, inboxDecisionWords, type InboxAttachmentVerdictRecord } from '@plannotator/core/inbox-review';
 import { DecisionControl, type DecisionHandler } from '@plannotator/ui/components/DecisionControl';
 import { buildDecisionSpec, type DecisionActionId } from '@plannotator/ui/utils/decisionSpec';
 import { inboxApi, InboxApiError, type AttachmentView } from '../api';
@@ -92,7 +92,7 @@ export function approvalParts(props: Omit<ApprovalProps, 'phone'>, phone: boolea
 
 export function AttachmentApproval({ files, onOpenNewer, waitedBefore = false, thread, attachment, version, view, records, projectRoot, readOnly, phone = false }: ApprovalProps) {
   const [sending, setSending] = useState(false);
-  const [went, setWent] = useState<'approved' | 'changes_requested' | null>(null);
+  const [went, setWent] = useState<InboxAttachmentVerdictRecord['verdict'] | null>(null);
   /** The reply is held for the linked computer that owns the thread: not sent yet. */
   const [held, setHeld] = useState<OutboxView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -123,9 +123,10 @@ export function AttachmentApproval({ files, onOpenNewer, waitedBefore = false, t
   }, [held, outbox, attachment.message_id]);
 
   const send = useCallback(
-    async (id: DecisionActionId, note?: string) => {
-      if (sending || !digest) return;
-      const plan = verdictOf(id, comments.length > 0);
+    async (id: DecisionActionId, note?: string, takeBack = false) => {
+      const sha256 = takeBack ? (attachment.decided_sha256 ?? digest) : digest;
+      if (sending || !sha256) return;
+      const plan = takeBack ? { verdict: 'revoked' as const, withComments: false, discard: undefined } : verdictOf(id, comments.length > 0);
       let carried: readonly InboxAnnotationRecord[] = plan.withComments && !plan.discard ? comments : [];
       setSending(true);
       setError(null);
@@ -146,7 +147,7 @@ export function AttachmentApproval({ files, onOpenNewer, waitedBefore = false, t
           // One held for the linked computer is named too: the outbox sends it first, and the verdict only if it lands.
           carried = ofFile(withUnsaved(thread, withCommentWrites(shownThreadFiles(thread)?.annotations ?? records, ended, thread)));
         }
-        const words = [inboxAttachmentVerdictWords(plan.verdict, attachment.name, carried.length), note?.trim() ?? ''].filter((part) => part !== '').join('\n\n');
+        const words = [attachment.decider || plan.verdict === 'revoked' ? inboxDecisionWords(plan.verdict, attachment.name, carried.length) : inboxAttachmentVerdictWords(plan.verdict, attachment.name, carried.length), note?.trim() ?? ''].filter((part) => part !== '').join('\n\n');
         const texts = new Map(view ? [[`${attachment.id}\0${view.version}`, view.text] as const] : []);
         const feedback = carried.length > 0 ? attachmentFeedback(carried, [attachment], texts, projectRoot) : '';
         const uploads = commentPictureUploads(carried);
@@ -155,7 +156,7 @@ export function AttachmentApproval({ files, onOpenNewer, waitedBefore = false, t
           questions: [],
           ...(feedback ? { feedback, annotation_ids: carried.map((record) => record.id) } : {}),
           ...(uploads.length > 0 ? { uploads } : {}),
-          attachment_verdict: { attachment_id: attachment.id, sha256: digest, verdict: plan.verdict },
+          attachment_verdict: { attachment_id: attachment.id, sha256, verdict: plan.verdict },
         };
         const result = await inboxApi.reply(attachment.message_id, { idempotency_key: keys.current.keyFor(input), ...input });
         keys.current.done();
@@ -198,6 +199,9 @@ export function AttachmentApproval({ files, onOpenNewer, waitedBefore = false, t
     [send],
   );
 
+  if (attachment.decider && !readOnly) {
+    return <NamedDecision attachment={attachment} went={went} busy={sending} readable={digest !== null} error={error} comments={comments.length} send={send} />;
+  }
   // The Inbox's word wins once it has one: this press bridges only until then (a newer version reads earlier).
   const approved = attachment.approval === 'approved' || (went === 'approved' && attachment.approval === 'waiting');
   if (approved) {
@@ -244,6 +248,45 @@ export function AttachmentApproval({ files, onOpenNewer, waitedBefore = false, t
         <DecisionControl spec={spec} handlers={handlers} busy={sending || !digest} isLoading={sending} labelBreakpoint="md" drafts={notes} onDraftsChange={changeNotes} />
       </span>
     </>
+  );
+}
+
+const DECIDED_BY = { approved: 'go', changes_requested: 'no_go', revoked: 'taken_back' } as const;
+
+/**
+ * A decision for one named person (`decider`): what a GO allows, then GO and NO-GO for them alone; anyone else reads
+ * whom it waits for. The server refuses the others whatever is drawn here. A standing GO can be taken back.
+ */
+function NamedDecision({ attachment, went, busy, readable, error, comments, send }: {
+  attachment: InboxAttachmentState;
+  went: InboxAttachmentVerdictRecord['verdict'] | null;
+  busy: boolean;
+  /** The pane drew the file: a GO or NO-GO names the bytes read. Taking a GO back needs no file. */
+  readable: boolean;
+  error: string | null;
+  comments: number;
+  send: (id: DecisionActionId, note?: string, takeBack?: boolean) => Promise<void>;
+}) {
+  const decider = attachment.decider!;
+  const mine = attachment.decider_is_viewer === true;
+  // This press bridges until the Inbox's own word arrives.
+  const stands = went ? DECIDED_BY[went] : (attachment.decided ?? null);
+  const waits = went === null && attachment.approval === 'waiting';
+  return (
+    <span className="ib-apv-named" data-decision={stands ?? (waits ? 'waiting' : 'closed')}>
+      {error && <span className="ib-apv-err" role="alert" data-approval-error="">{error}</span>}
+      {waits && <span className="ib-apv-action">{mine ? attachment.decider_action : `Waits for ${decider}: ${attachment.decider_action}`}</span>}
+      {waits && mine && (
+        <>
+          <button type="button" className="ib-apv-go" disabled={busy || !readable} onClick={() => void send(comments > 0 ? 'approve-with-notes' : 'note-with-approval')} data-decision-go="">GO</button>
+          <button type="button" className="ib-apv-nogo" disabled={busy || !readable} onClick={() => void send('request-changes')} data-decision-nogo="">NO-GO</button>
+        </>
+      )}
+      {stands && <span className={stands === 'go' ? 'ib-apv-done' : 'ib-apv-err'} role="status">{inboxDecidedLine(decider, stands, attachment.approval === 'approved_earlier')}</span>}
+      {stands === 'go' && mine && (
+        <button type="button" className="ib-vlink" disabled={busy} onClick={() => void send('primary', undefined, true)} data-decision-revoke="">Take back</button>
+      )}
+    </span>
   );
 }
 
