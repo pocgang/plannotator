@@ -74,7 +74,7 @@ const EVERY_PROJECT = "\u0000every-project";
 const PROJECT_SCHEMA = { type: "string", description: "A project's name, as whoami lists them." };
 const ATTACHMENTS_SCHEMA = {
   type: "array",
-  description: "Files to show the person beside your message, each as its bytes. A path on your computer is refused.",
+  description: "Files to show the person beside your message, each as its bytes, at most 16 MB together. A path on your computer is refused.",
   items: { type: "object", properties: { name: { type: "string", description: 'The file\'s name, e.g. "plan.md".' }, data: { type: "string", description: "The file's bytes as base64." } }, required: ["name", "data"], additionalProperties: false },
 };
 /** The door's own tools, beside the Inbox's. */
