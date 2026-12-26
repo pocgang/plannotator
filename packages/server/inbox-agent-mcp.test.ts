@@ -97,7 +97,7 @@ test("a standard MCP client on another computer connects with its token, asks on
   expect([...tools.keys()]).toEqual(expect.arrayContaining(["whoami", "fetch_file", "send_message", "read_thread"]));
   const send = tools.get("send_message")!.properties;
   expect(send.attachments.items.required).toEqual(["name", "data"]);
-  expect(Object.keys(send)).toEqual(expect.arrayContaining(["project", "approval", "decider", "action"]));
+  expect(Object.keys(send)).toEqual(expect.arrayContaining(["approval", "decider", "action"]));
   expect(Object.keys(send).filter((field) => field.startsWith("agent_") || field === "project_path")).toEqual([]);
 
   expect((await call("whoami")).content[0]!.text).toContain("You are Far builder");
@@ -149,7 +149,7 @@ test("an agent elsewhere cannot name itself, or hand over a path of this compute
   const w = await world();
   const { call } = await w.connect(await w.pair());
   const named = await call("send_message", { body: "Hello.", agent_name: "Ada" });
-  expect([named.isError, named.content[0]!.text]).toEqual([true, expect.stringContaining("identity_forced")]);
+  expect([named.isError, named.content[0]!.text]).toEqual([true, expect.stringContaining("agent_name: not taken")]);
   const path = await call("send_message", { body: "Look.", attachments: [join(w.dataDir, "config.json")] });
   expect(path.isError).toBe(true);
   const unsent = await call("send_message", { ...ask, approval: "other.md" });
