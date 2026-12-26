@@ -268,6 +268,15 @@ test("tokens run out, change at each refresh, survive a restart, and an old refr
   expect((await refresh(first.refresh_token)).error).toBe("invalid_grant");
   expect(oauth.deviceOf(third.access_token)).toBeNull();
   expect((await refresh(third.refresh_token)).error).toBe("invalid_grant");
+
+  // Two refreshes later the first token still ends the sign-in; one that only looks like it does not.
+  const again = new URL((await page(oauth.connectCode("dev_1"))).response.headers.get("Location")!);
+  const r0 = (await post("/oauth/token", new URLSearchParams({ grant_type: "authorization_code", client_id, code: again.searchParams.get("code")!, code_verifier: VERIFIER }))).json;
+  const r2 = await refresh((await refresh(r0.refresh_token)).refresh_token);
+  expect((await refresh(`${r0.refresh_token.slice(0, -4)}AAAA`)).error).toBe("invalid_grant");
+  expect(oauth.deviceOf(r2.access_token)).toBe("dev_1");
+  expect((await refresh(r0.refresh_token)).error).toBe("invalid_grant");
+  expect(oauth.deviceOf(r2.access_token)).toBeNull();
 });
 
 test("without a public address nothing listens and no code is shown", async () => {

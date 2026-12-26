@@ -99,12 +99,15 @@ export function createInboxAgentOauth(options: {
   if (!existsSync(path)) save([]);
 
   const sign = (payload: string) => createHmac("sha256", file.key).update(payload).digest();
+  const signedHere = (payload: string, signature: string) => {
+    const given = Buffer.from(signature, "base64url");
+    const expected = sign(payload);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
   const clientOf = (id: string | null): Client | null => {
     const [payload, signature, more] = (id ?? "").split(".");
     if (!payload || !signature || more !== undefined) return null;
-    const given = Buffer.from(signature, "base64url");
-    const expected = sign(payload);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+    if (!signedHere(payload, signature)) return null;
     const { n: name, r: redirects } = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { n: string; r: string[] };
     return { id: id!, name, redirects };
   };
@@ -193,7 +196,9 @@ export function createInboxAgentOauth(options: {
   /** A new pair of tokens for a sign-in; only their hashes are kept. */
   const issue = (grant: Pick<Grant, "id" | "device_id" | "client" | "before">): Response => {
     const access = secret("oat_");
-    const refresh = secret("ort_");
+    // It names its sign-in and is signed, so any earlier one is known when it comes back, with no list kept of them.
+    const named = `${grant.id}.${secret("ort_")}`;
+    const refresh = `${named}.${sign(named).toString("base64url")}`;
     const next: Grant = { ...grant, access: hash(access), access_until: now() + ACCESS_MS, refresh: hash(refresh), refresh_until: now() + REFRESH_MS };
     save([...file.grants.filter((one) => one.id !== grant.id), next]);
     return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_MS / 1000, refresh_token: refresh, scope: "inbox" });
@@ -224,12 +229,15 @@ export function createInboxAgentOauth(options: {
       return issue({ id: code.grant, device_id: code.device_id, client: client.id });
     }
     if (grantType === "refresh_token") {
-      const given = hash(form.get("refresh_token") ?? "");
-      const grant = file.grants.find((one) => one.refresh === given || one.before?.refresh === given);
+      const raw = form.get("refresh_token") ?? "";
+      const given = hash(raw);
+      const [id, nonce, signature, more] = raw.split(".");
+      const genuine = !!id && !!nonce && !!signature && more === undefined && signedHere(`${id}.${nonce}`, signature);
+      const grant = genuine ? file.grants.find((one) => one.id === id) : undefined;
       const invalid = () => oauthError("invalid_grant", "This sign-in has ended. Connect the agent again.");
       if (!grant || grant.client !== client.id || grant.refresh_until <= now() || agentName(grant.device_id) === null) return invalid();
       if (grant.refresh === given) return issue({ id: grant.id, device_id: grant.device_id, client: grant.client, before: { refresh: given, until: now() + REFRESH_GRACE_MS } });
-      if (grant.before!.until > now()) return issue({ id: grant.id, device_id: grant.device_id, client: grant.client, before: grant.before });
+      if (grant.before?.refresh === given && grant.before.until > now()) return issue({ id: grant.id, device_id: grant.device_id, client: grant.client, before: grant.before });
       end(grant.id);
       return invalid();
     }
