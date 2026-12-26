@@ -484,3 +484,14 @@ This fork's way in for an agent that does not run on the Inbox's computer. Upstr
 - **Never a person.** Such a request carries no login even when the machine has one, so it can ask for a named decision and never answer it (`inbox-approvals.md`).
 - **Hearing back.** Nothing is pushed over MCP. The agent reads the thread again, or has a wake address.
 - **Removing it** refuses its token at once.
+
+### From outside the tailnet
+
+For an agent that cannot join the tailnet, such as ChatGPT's custom MCP connector. Off until `inboxAgentMcpPublicUrl` is set. Tests: `packages/server/inbox-agent-public.test.ts`.
+
+- **Publish.** The Inbox listens on `127.0.0.1:19480` and publishes nothing itself. Forward an https address to it: `tailscale funnel --bg --https=443 http://127.0.0.1:19480`, or any https proxy that keeps the Host header. Never forward the Inbox's own port.
+- **A listener of its own** (`inbox-agent-public.ts`). It holds the agents' MCP and the sign-in, and has no connection to the Inbox's request handler. Any other path answers 404, with or without a token. It answers only its public name.
+- **Sign-in** (`inbox-agent-oauth.ts`): OAuth 2.1, authorization code with PKCE S256, for public clients. The client finds everything itself (protected resource metadata, server metadata, dynamic registration). The person pairs the agent in Settings → Cloud agents, adds the address where the agent runs, and types the one-time code on the page that opens. The code works once, for 15 minutes, for that agent.
+- **What a sign-in gives.** One paired agent, never a person. Access tokens last an hour, refresh tokens 60 days and change at each use. A used refresh token or authorization code that comes back ends the sign-in. A refresh token may come back within a minute, for an answer lost on the way.
+- **Storage.** `inbox/agent-oauth.json` (0600) holds hashes of tokens and the key that signs client ids. A registration is its own signed id, so strangers write nothing. Pairing codes are in memory: after a restart, make a new pairing.
+- **Remove** ends the agent's tokens at once.
